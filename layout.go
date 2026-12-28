@@ -7,16 +7,27 @@ import (
 
 // Size of one month at scale 1 (1080p screen).
 const (
-	calWidth, calHeight = 304.0, 246.0
-	calMargin           = 20.0
-	calGap              = 12.0
-	calTaskbar          = 52.0 // room for the taskbar
-	maxMonths           = 60
-	layoutStacked       = "stacked"
-	layoutSide          = "side"
-	layoutCustom        = "custom"
-	defaultScale        = 100
-	minScale, maxScale  = 50, 200
+	calMargin          = 20.0
+	calGap             = 12.0
+	calTaskbar         = 52.0 // room for the taskbar
+	maxMonths          = 60
+	layoutStacked      = "stacked"
+	layoutSide         = "side"
+	layoutCustom       = "custom"
+	defaultScale       = 100
+	minScale, maxScale = 50, 200
+)
+
+const minTextScale, maxTextScale = 50, 200
+
+const (
+	outlineAuto   = ""
+	outlineCustom = "custom"
+	outlineNone   = "none"
+
+	todayNone       = ""
+	todayBold       = "bold"
+	todayBackground = "background"
 )
 
 // Shapes around the day numbers.
@@ -32,10 +43,22 @@ const (
 type calendar struct {
 	MonthsBack, MonthsAhead int
 	Mode                    string
-	Scale                   int                // percent
-	Positions               []position         // only for the custom layout
-	SundayFirst             bool               // the week starts on Sunday
-	DayFrames               string             // shape around the day numbers; empty = none
+	Scale                   int        // percent
+	Positions               []position // only for the custom layout
+	SundayFirst             bool       // the week starts on Sunday
+	DayFrames               string     // shape around the day numbers; empty = none
+	Font                    string     // key of fontFamilies; empty = default
+	TextScale               int        // percent
+	TextColor, SundayColor  *rgb       // nil = chosen automatically
+	OutlineMode             string     // outlineAuto, outlineCustom or outlineNone
+	OutlineColor            *rgb       // nil = black or white
+	OutlineStrength         int        // percent
+	Holidays                bool       // mark official holidays
+	Country                 string     // two-letter code; empty = automatic
+	HolidayColor            *rgb       // nil = red
+	Today                   string     // todayNone, todayBold or todayBackground
+	TodayColor              *rgb       // nil = automatic
+	WeekNumbers             bool
 	Shared                  *monthStyle        // background of months without their own style
 	Styles                  map[int]monthStyle // background per month; 0 = current, -1 = previous and so on
 }
@@ -81,12 +104,15 @@ func (k *calendar) setStyle(offset int, s monthStyle) {
 	k.Styles[offset] = s
 }
 
+// rgb is a custom text color.
+type rgb struct{ R, G, B uint8 }
+
 // position of a month in the grid. Columns are counted from the right edge, so
 // that calendars stay in their corner when the resolution changes.
 type position struct{ Offset, Column, Row int }
 
 func defaultCalendar() calendar {
-	return calendar{MonthsBack: 1, MonthsAhead: 1, Mode: layoutStacked, Scale: defaultScale}
+	return calendar{MonthsBack: 1, MonthsAhead: 1, Mode: layoutStacked, Scale: defaultScale, Font: defaultFont, TextScale: 100, OutlineStrength: 50, Holidays: true}
 }
 
 func (k calendar) normalized() calendar {
@@ -98,6 +124,20 @@ func (k calendar) normalized() calendar {
 	k.Scale = min(max(k.Scale, minScale), maxScale)
 	if k.Mode != layoutSide && k.Mode != layoutCustom {
 		k.Mode = layoutStacked
+	}
+	if k.TextScale == 0 {
+		k.TextScale = 100
+	}
+	k.TextScale = min(max(k.TextScale, minTextScale), maxTextScale)
+	k.OutlineStrength = min(max(k.OutlineStrength, 10), 100)
+	if k.OutlineMode != outlineCustom && k.OutlineMode != outlineNone {
+		k.OutlineMode = outlineAuto
+	}
+	if k.Today != todayBold && k.Today != todayBackground {
+		k.Today = todayNone
+	}
+	if _, found := fontFamilies[k.Font]; !found {
+		k.Font = defaultFont
 	}
 	switch k.DayFrames {
 	case framesSquare, framesRounded, framesCircle, framesGrid:
@@ -114,20 +154,21 @@ func (k calendar) scaleFor(w, h int) float64 {
 }
 
 // grid returns how many columns and rows fit on the screen.
-func (k calendar) grid(w, h int) (pal, rows int) {
+func (k calendar) grid(w, h int) (cols, rows int) {
+	m := k.metrics()
 	s := k.scaleFor(w, h)
-	pal = int((float64(w)/s - 2*calMargin + calGap) / (calWidth + calGap))
-	rows = int((float64(h)/s - calMargin - calTaskbar + calGap) / (calHeight + calGap))
-	return max(1, pal), max(1, rows)
+	cols = int((float64(w)/s - 2*calMargin + calGap) / (m.width + calGap))
+	rows = int((float64(h)/s - calMargin - calTaskbar + calGap) / (m.height + calGap))
+	return max(1, cols), max(1, rows)
 }
 
 // arrange places every month. If they do not all fit, the ones closest to the
 // current month are kept.
 func (k calendar) arrange(w, h int) []position {
 	k = k.normalized()
-	pal, rows := k.grid(w, h)
+	cols, rows := k.grid(w, h)
 	a, b := -k.MonthsBack, k.MonthsAhead
-	for b-a+1 > pal*rows {
+	for b-a+1 > cols*rows {
 		if -a > b {
 			a++
 		} else {
@@ -142,7 +183,7 @@ func (k calendar) arrange(w, h int) []position {
 		for _, p := range k.Positions {
 			m := [2]int{p.Column, p.Row}
 			if p.Offset < a || p.Offset > b || placed[p.Offset] || taken[m] ||
-				p.Column < 0 || p.Column >= pal || p.Row < 0 || p.Row >= rows {
+				p.Column < 0 || p.Column >= cols || p.Row < 0 || p.Row >= rows {
 				continue
 			}
 			placed[p.Offset], taken[m] = true, true
@@ -153,7 +194,7 @@ func (k calendar) arrange(w, h int) []position {
 				continue
 			}
 		search:
-			for x := 0; x < pal; x++ {
+			for x := 0; x < cols; x++ {
 				for y := 0; y < rows; y++ {
 					if !taken[[2]int{x, y}] {
 						taken[[2]int{x, y}] = true
@@ -171,7 +212,7 @@ func (k calendar) arrange(w, h int) []position {
 		if k.Mode == layoutStacked {
 			p.Column, p.Row = (n-1)/rows-i/rows, i%rows
 		} else {
-			p.Column, p.Row = min(n, pal)-1-i%pal, i/pal
+			p.Column, p.Row = min(n, cols)-1-i%cols, i/cols
 		}
 		res = append(res, p)
 	}

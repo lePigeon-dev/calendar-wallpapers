@@ -70,8 +70,7 @@ const (
 	idTransparency
 	idApplyToAll
 	idResetStyles
-	idPolish
-	idEnglish
+	idLanguage
 	idThemeSystem
 	idThemeLight
 	idThemeDark
@@ -85,7 +84,63 @@ const (
 	idAuthor
 	idHelpGo
 	idHelpOK
-	idFirstLabel // static labels are numbered from here
+	idTextOpen
+	idDaysOpen
+	idMoreOpen
+	idUpdateLink
+	idTextFont // followed by the other fonts from fontOrder
+	idTextFont1
+	idTextFont2
+	idTextFont3
+	idTextFont4
+	idTextScale
+	idTextScaleLabel
+	idTextAuto
+	idTextCustom
+	idTextColor
+	idSundayAuto
+	idSundayCustom
+	idSundayColor
+	idOutlineAuto
+	idOutlineCustom
+	idOutlineNone
+	idOutlineLabel
+	idOutlineStrength
+	idOutlineColor
+	idTextSample
+	idTextReset
+	idTextDone
+	idHolidays // the window with days
+	idHolidayAuto
+	idHolidayCustom
+	idHolidayColor
+	idTodayNone
+	idTodayBold
+	idTodayBackground
+	idTodayAuto
+	idTodayCustom
+	idTodayColor
+	idWeekNumbers
+	idCountryNow
+	idCountrySearch
+	idCountryList
+	idDaysSample
+	idDaysDone
+	idPerMonitor // the window with more settings
+	idMonitorInfo
+	idSlide0
+	idSlide1
+	idSlide2
+	idSlide3
+	idSlide4
+	idSlide5
+	idCheckUpdates
+	idAutoUpdate
+	idUpdateStatus
+	idUpdateNow
+	idMoreDone
+	idFirstLanguage                        // one for each language
+	idFirstLabel    = idFirstLanguage + 50 // static labels are numbered from here
 )
 
 const (
@@ -96,6 +151,8 @@ const (
 	msgQuit           = 0x8005
 	msgBackgroundDone = 0x8006 // background check finished
 	msgPhotoReady     = 0x8007 // preview photo loaded
+	msgVersion        = 0x8008 // returns the version number of the program (since 1.8)
+	msgCall           = 0x8009 // runs functions from updateMessage
 
 	windowClass = "CalendarWallpapersWindow"
 )
@@ -160,7 +217,7 @@ func sendTo(id int, m uint32, w, l uintptr) uintptr {
 	return r
 }
 
-func setLabel(id int, t string) { setText.Call(controls[id], u16(t)) }
+func setLabel(id int, t string) { setControlText(controls[id], t) }
 
 func status(t string) { setLabel(idStatus, t) }
 
@@ -173,27 +230,39 @@ func controlText(id int) string {
 
 func mb(b int64) string {
 	t := fmt.Sprintf("%.1f MB", float64(b)/1e6)
-	if language == "pl" {
+	if strings.Contains("pl de es fr it pt tr ru uk vi", language) {
 		t = strings.Replace(t, ".", ",", 1)
 	}
 	return t
+}
+
+// showStartHint tells what to do first.
+func showStartHint() {
+	if len(settings.Folders) == 0 {
+		status(tr("Kliknij „Dodaj folder” i wskaż folder ze zdjęciami.", "Click “Add folder” and choose a folder with photos."))
+	}
 }
 
 func switchLanguage(j string) {
 	if settings.Language == j {
 		return
 	}
-	closeHelp()
+	closePopups()
 	settings.Language = j
 	setLanguage(j)
 	saveSettings()
-	setText.Call(mainWindow, u16(appName))
+	createFonts()
+	for _, id := range []int{idMinutes, idTransparencyValue} {
+		sendMsg.Call(controls[id], 0x0030, fontRegular, 1) // WM_SETFONT
+	}
 	for id, f := range labels {
 		setLabel(id, f())
 		invalidate(id)
 	}
+	invalidate(idFolderList)
 	lastCount = [2]int64{-1, -1}
 	refreshCounter()
+	status("")
 	onLayoutChanged()
 	if trayIconVisible { // refresh the tooltip
 		notify.Call(1, uintptr(unsafe.Pointer(trayIconData()))) // NIM_MODIFY
@@ -208,25 +277,33 @@ func refreshList() {
 }
 
 // lastCount remembers what is shown, to avoid needless redrawing.
+var lastDay string // when wallpapers were last checked because of a new day
+
 var lastCount = [2]int64{-1, -1}
 
 // refreshCounter counts the ready wallpapers. It also runs every 2 seconds,
 // because the scheduled task and the user can change the folder too.
 func refreshCounter() {
 	n, b := int64(0), int64(0)
-	l, _ := os.ReadDir(paths.output)
-	for _, d := range l {
-		if strings.HasSuffix(d.Name(), ".tmp") {
-			continue
-		}
-		if i, err := d.Info(); err == nil && !d.IsDir() {
-			n++
-			b += i.Size()
+	folders := []outputSet{{dir: paths.output}}
+	if settings.PerMonitor {
+		folders = append(folders, paths.extraOutputs()...)
+	}
+	for _, f := range folders {
+		l, _ := os.ReadDir(f.dir)
+		for _, d := range l {
+			if strings.HasSuffix(d.Name(), ".tmp") {
+				continue
+			}
+			if i, err := d.Info(); err == nil && !d.IsDir() {
+				n++
+				b += i.Size()
+			}
 		}
 	}
 	if lastCount != [2]int64{n, b} {
 		lastCount = [2]int64{n, b}
-		setText.Call(controls[idCounter], u16(fmt.Sprintf(tr("Gotowe tapety: %d, zajmują %s.", "Ready wallpapers: %d, using %s."), n, mb(b))))
+		setLabel(idCounter, fmt.Sprintf(tr("Gotowe tapety: %d, zajmują %s.", "Ready wallpapers: %d, using %s."), n, mb(b)))
 	}
 }
 
@@ -260,7 +337,7 @@ func addFolder(f string) {
 		return
 	}
 	f = filepath.Clean(f)
-	if isInside(f, paths.output) {
+	if isInside(f, paths.output) || isOutput(f, paths.output) {
 		showMessage(tr("To jest folder z gotowymi tapetami. Wskaż folder z oryginalnymi zdjęciami.", "This is the folder with ready wallpapers. Choose a folder with your original photos."), windows.MB_ICONWARNING)
 		return
 	}
@@ -283,7 +360,7 @@ func setBusy(on bool) {
 	for _, id := range []int{idAddFolder, idRemoveFolder, idCleanUp, idAuto, idEveryMinutes, idStartupOnly, idMinutes, idCreate, idRemoveUnneeded,
 		idBackMinus, idBackPlus, idAheadMinus, idAheadPlus, idScale, idStacked, idSideBySide, idMonday, idSunday, idPreview,
 		idFrames0, idFrames1, idFrames2, idFrames3, idFrames4,
-		idColor, idTransparency, idTransparencyValue, idApplyToAll, idResetStyles, idPolish, idEnglish} {
+		idColor, idTransparency, idTransparencyValue, idTextOpen, idDaysOpen, idMoreOpen, idApplyToAll, idResetStyles, idLanguage} {
 		setEnabled(id, !on)
 	}
 	v := uintptr(0)
@@ -313,8 +390,7 @@ func checkInBackground() {
 		if !ok {
 			return
 		}
-		w, h := screenSize()
-		res, err := updateWallpapers(u, paths.output, paths.stateFile, w, h, time.Now(), nil)
+		res, err := paths.updateAll(u, currentSizes(), time.Now(), nil)
 		release()
 		logResult(paths, res, err)
 		if res.Created+res.Removed > 0 {
@@ -337,12 +413,11 @@ func createWallpapers() {
 		defer runtime.UnlockOSThread()
 		lastRun.res, lastRun.err, lastRun.warning = updateResult{}, nil, ""
 		if release, ok := lock(120_000); !ok {
-			lastRun.err = errors.New(tr("program właśnie aktualizuje tapety w tle, spróbuj za kilka minut", "the program is updating wallpapers in the background, try again in a few minutes"))
+			lastRun.err = errors.New(tr("Program właśnie aktualizuje tapety w tle. Spróbuj za kilka minut.", "The program is updating wallpapers in the background. Try again in a few minutes."))
 		} else {
 			lastRun.warning, lastRun.err = install(paths, u)
 			if lastRun.err == nil {
-				w, h := screenSize()
-				lastRun.res, lastRun.err = updateWallpapers(u, paths.output, paths.stateFile, w, h, time.Now(), func(i, n int) {
+				lastRun.res, lastRun.err = paths.updateAll(u, currentSizes(), time.Now(), func(i, n int) {
 					postMsg.Call(mainWindow, msgProgress, uintptr(i), uintptr(n))
 				})
 			}
@@ -360,6 +435,8 @@ func onFinished() {
 	setBusy(false)
 	refreshLayout()
 	refreshAuto()
+	refreshMore()
+	changeSlides(settingsCopy(), lastRun.res.Created > 0)
 	refreshCounter()
 	status("")
 	if quitWhenDone {
@@ -396,8 +473,15 @@ func removeUnneeded() {
 		return
 	}
 	defer release()
-	pr := scanFolders(settings, paths.output, paths.stateFile)
-	z, b := pr.unneeded(paths.output)
+	sets := append([]outputSet{{dir: paths.output, stateFile: paths.stateFile}}, paths.extraOutputs()...)
+	var scans []scan
+	var z []string
+	var b int64
+	for _, f := range sets {
+		pr := scanFolders(settings, f.dir, f.stateFile)
+		files, size := pr.unneeded(f.dir)
+		scans, z, b = append(scans, pr), append(z, files...), b+size
+	}
 	if len(z) == 0 {
 		showMessage(tr("Nie ma zbędnych kopii.", "There are no unneeded copies."), windows.MB_ICONINFORMATION)
 		return
@@ -407,7 +491,9 @@ func removeUnneeded() {
 		return
 	}
 	n := removeFiles(z)
-	_ = writeJSON(paths.stateFile, pr.look)
+	for i, pr := range scans {
+		_ = writeJSON(sets[i].stateFile, pr.look)
+	}
 	refreshCounter()
 	showMessage(fmt.Sprintf(tr("Usunięto: %d z %d.", "Deleted: %d of %d."), n, len(z)), windows.MB_ICONINFORMATION)
 }
@@ -544,7 +630,20 @@ func onCommand(id int) {
 		settings.Calendar.DayFrames = frameShapes[id-idFrames0]
 		onLayoutChanged()
 	case idColor:
-		pickColor()
+		if c, ok := pickColor(mainWindow, backgroundColor()); ok {
+			look := settings.Calendar.monthStyle(selected)
+			look.R, look.G, look.B = c.R, c.G, c.B
+			settings.Calendar.setStyle(selected, look)
+			onLayoutChanged()
+		}
+	case idTextOpen:
+		openText()
+	case idDaysOpen:
+		openDays()
+	case idMoreOpen:
+		openMore()
+	case idUpdateLink:
+		askForUpdate()
 	case idApplyToAll:
 		look := settings.Calendar.monthStyle(selected)
 		settings.Calendar.Shared, settings.Calendar.Styles = &look, nil
@@ -556,10 +655,8 @@ func onCommand(id int) {
 		settings.Theme = map[int]string{idThemeSystem: themeSystem, idThemeLight: themeLight, idThemeDark: themeDark}[id]
 		saveSettings()
 		applyTheme()
-	case idPolish:
-		switchLanguage("pl")
-	case idEnglish:
-		switchLanguage("en")
+	case idLanguage:
+		showLanguageMenu()
 	case idCreate:
 		createWallpapers()
 	case idSlideshow:
@@ -644,6 +741,7 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		if !busy {
 			refreshCounter()
 		}
+		changeSlides(settingsCopy(), true)
 		return 0
 	case msgTray:
 		switch uint32(l & 0xFFFF) {
@@ -651,6 +749,18 @@ func windowProc(h, m, w, l uintptr) uintptr {
 			showMainWindow()
 		case 0x0205: // right button
 			showTrayMenu()
+		case 0x0405: // NIN_BALLOONUSERCLICK
+			showMainWindow()
+			if update.found != nil {
+				openMore()
+			}
+		}
+		return 0
+	case msgVersion:
+		return uintptr(versionNumber(appVersion))
+	case msgCall:
+		for len(updateMessage) > 0 {
+			(<-updateMessage)()
 		}
 		return 0
 	case msgShow:
@@ -670,12 +780,23 @@ func windowProc(h, m, w, l uintptr) uintptr {
 			if settings.TrayIcon {
 				setTrayIcon(true) // the taskbar may not have been ready at startup
 			}
+			if d := time.Now().Format("2006-01-02"); d != lastDay && !busy { // a new month, or a new day to highlight
+				lastDay = d
+				checkInBackground()
+				redrawPreview()
+			}
+			changeSlides(settingsCopy(), false)
+			tickUpdate()
 			return 0
 		}
 		checkInBackground()
 		return 0
 	case 0x007E: // WM_DISPLAYCHANGE
 		refreshLayout()
+		refreshMore()
+		if settings.PerMonitor {
+			checkInBackground()
+		}
 	case 0x0112: // WM_SYSCOMMAND
 		if w&0xFFF0 == 0xF020 { // SC_MINIMIZE
 			hideMainWindow()
@@ -706,14 +827,12 @@ func menu(s appPaths, hidden bool) {
 	classText, _ := windows.UTF16PtrFromString(windowClass)
 	defer runtime.KeepAlive(classText)
 	classPtr := uintptr(unsafe.Pointer(classText))
-	if h, _, _ := user32.NewProc("FindWindowW").Call(classPtr, 0); h != 0 {
-		if !hidden {
-			user32.NewProc("AllowSetForegroundWindow").Call(0xFFFFFFFF)
-			postMsg.Call(h, msgShow, 0, 0)
-		}
+	if useRunning(classPtr, hidden) {
 		return
 	}
 	migrated := !hidden && migrateLegacy(paths)
+	_, noSettings := os.Stat(paths.settingsFile)
+	firstRun := !hidden && os.IsNotExist(noSettings)
 	var err error
 	if settings, err = paths.load(); err != nil {
 		showMessage(tr("Nie można odczytać ustawień, trzeba będzie dodać foldery od nowa.\n", "Cannot read the settings, you will need to add the folders again.\n")+err.Error(), windows.MB_ICONWARNING)
@@ -766,7 +885,7 @@ func menu(s appPaths, hidden bool) {
 	}
 	registerClass(sliderClass, sliderProc, uintptr(inst), cursor)
 	registerClass(previewClass, previewProc, uintptr(inst), cursor)
-	registerHelp(uintptr(inst), cursor, largeIcon)
+	registerPopups(uintptr(inst), cursor, largeIcon)
 	buildWindow(uintptr(inst))
 	applyTheme()
 
@@ -777,9 +896,7 @@ func menu(s appPaths, hidden bool) {
 	refreshList()
 	refreshAuto()
 	refreshCounter()
-	if len(settings.Folders) == 0 {
-		status(tr("Kliknij „Dodaj folder” i wskaż folder ze zdjęciami.", "Click “Add folder” and choose a folder with photos."))
-	}
+	showStartHint()
 	taskbarCreated, _, _ = user32.NewProc("RegisterWindowMessageW").Call(u16("TaskbarCreated"))
 	if settings.TrayIcon {
 		setTrayIcon(true)
@@ -787,20 +904,31 @@ func menu(s appPaths, hidden bool) {
 	user32.NewProc("SetTimer").Call(mainWindow, 2, 60*1000, 0)
 	user32.NewProc("SetTimer").Call(mainWindow, 3, 2000, 0)
 	loadPreviewPhoto()
+	lastDay = time.Now().Format("2006-01-02")
+	slides.active = settings.PerMonitor && fileExists(slidesMarker())
+	self, _ := os.Executable()
+	updated := isInside(self, updateDir(paths))
+	if updated || migrated || fileExists(paths.exe) && !(hidden && isInstalledCopy(paths)) { // update the installed copy
+		if release, ok := lock(5000); ok {
+			if _, err := install(paths, settings); err != nil {
+				writeLog(paths, "program update: "+err.Error())
+			}
+			release()
+		}
+	}
+	if !updated {
+		cleanUpdateDir(paths)
+	}
+	tickUpdate()
 	if hidden {
 		checkInBackground()
 	} else {
-		if _, err := os.Stat(paths.exe); err == nil || migrated { // update the installed copy
-			if release, ok := lock(5000); ok {
-				if _, err := install(paths, settings); err != nil {
-					writeLog(paths, "program update: "+err.Error())
-				}
-				release()
-			}
-		}
 		showMainWindow()
 		if moved {
 			openHelp(true)
+		}
+		if firstRun {
+			openLanguages()
 		}
 	}
 
@@ -812,8 +940,8 @@ func menu(s appPaths, hidden bool) {
 		if int32(r) <= 0 {
 			return
 		}
-		if helpWindow != 0 {
-			if d, _, _ := isDialogMessage.Call(helpWindow, uintptr(unsafe.Pointer(&m))); d != 0 {
+		if h := popupOf(m.Hwnd); h != 0 {
+			if d, _, _ := isDialogMessage.Call(h, uintptr(unsafe.Pointer(&m))); d != 0 {
 				continue
 			}
 		}
@@ -848,6 +976,8 @@ func buildWindow(inst uintptr) {
 		k := add(nextID, "STATIC", tr(pl, en), 0x80, x, y, w, h) // SS_NOPREFIX
 		sendMsg.Call(k, 0x0030, fnt, 1)
 		onBackground[k] = background
+		addLabel(k, fnt)
+		setControlText(k, tr(pl, en))
 		labels[nextID] = func() string { return tr(pl, en) }
 		nextID++
 	}
@@ -855,6 +985,7 @@ func buildWindow(inst uintptr) {
 		k := add(id, "STATIC", "", 0x80|look, x, y, w, h)
 		sendMsg.Call(k, 0x0030, fnt, 1)
 		onBackground[k], mutedLabels[k] = background, muted
+		addLabel(k, fnt)
 	}
 	addSlider := func(id int, s slider, look, x, y, w, h int) {
 		sliders[id] = &s
@@ -865,11 +996,11 @@ func buildWindow(inst uintptr) {
 	// header
 	label(fontTitle, true, appName, appName, 20, 14, 500, 28)
 	themeIs := func(m string) func() bool { return func() bool { return settings.Theme == m } }
-	addButton(idThemeSystem, buttonSpec{buttonKind: kindSegmentLeft, onBackground: true, isActive: themeIs(themeSystem)}, "Systemowy", "System", 716, 13, 102, 28)
-	addButton(idThemeLight, buttonSpec{buttonKind: kindSegmentMiddle, onBackground: true, isActive: themeIs(themeLight)}, "Jasny", "Light", 818, 13, 68, 28)
-	addButton(idThemeDark, buttonSpec{buttonKind: kindSegmentRight, onBackground: true, isActive: themeIs(themeDark)}, "Ciemny", "Dark", 886, 13, 74, 28)
-	addButton(idPolish, buttonSpec{buttonKind: kindSegmentLeft, onBackground: true, isActive: func() bool { return language == "pl" }}, "PL", "PL", 976, 13, 44, 28)
-	addButton(idEnglish, buttonSpec{buttonKind: kindSegmentRight, onBackground: true, isActive: func() bool { return language == "en" }}, "EN", "EN", 1020, 13, 44, 28)
+	addButton(idThemeSystem, buttonSpec{buttonKind: kindSegmentLeft, onBackground: true, isActive: themeIs(themeSystem)}, "Systemowy", "System", 662, 13, 102, 28)
+	addButton(idThemeLight, buttonSpec{buttonKind: kindSegmentMiddle, onBackground: true, isActive: themeIs(themeLight)}, "Jasny", "Light", 764, 13, 68, 28)
+	addButton(idThemeDark, buttonSpec{buttonKind: kindSegmentRight, onBackground: true, isActive: themeIs(themeDark)}, "Ciemny", "Dark", 832, 13, 74, 28)
+	addButton(idLanguage, buttonSpec{buttonKind: kindDropdown, onBackground: true}, "", "", 920, 13, 144, 28)
+	labels[idLanguage] = func() string { return languageName(language) }
 
 	// left card: photos and background work
 	label(fontSemibold, false, "Foldery ze zdjęciami", "Photo folders", 32, 64, 360, 22)
@@ -878,7 +1009,8 @@ func buildWindow(inst uintptr) {
 	addButton(idAddFolder, buttonSpec{buttonKind: kindNormal}, "Dodaj folder…", "Add folder…", 32, 208, 180, 32)
 	addButton(idRemoveFolder, buttonSpec{buttonKind: kindNormal}, "Zdejmij z listy", "Remove from list", 220, 208, 180, 32)
 
-	label(fontSemibold, false, "Działanie w tle", "Background work", 32, 262, 360, 22)
+	label(fontSemibold, false, "Działanie w tle", "Background work", 32, 262, 206, 22)
+	addButton(idMoreOpen, buttonSpec{buttonKind: kindNormal}, "Więcej ustawień…", "More settings…", 246, 258, 154, 27)
 	addButton(idAuto, buttonSpec{buttonKind: kindToggle, onBackground: false, isActive: func() bool { return settings.Auto }},
 		"Uruchamiaj i sprawdzaj po starcie Windows", "Run and check when Windows starts", 32, 286, 368, 26)
 	addButton(idStartupOnly, buttonSpec{buttonKind: kindSegmentLeft, onBackground: false, isActive: func() bool { return settings.Minutes == 0 }}, "Tylko wtedy", "Only then", 32, 318, 112, 28)
@@ -892,10 +1024,12 @@ func buildWindow(inst uintptr) {
 		"Pokazuj ikonę przy zegarze", "Show an icon near the clock", 32, 394, 368, 28)
 
 	// right card: calendar look
-	label(fontSemibold, false, "Wygląd kalendarza", "Calendar look", 444, 64, 400, 22)
+	label(fontSemibold, false, "Wygląd kalendarza", "Calendar look", 444, 64, 260, 22)
+	addButton(idTextOpen, buttonSpec{buttonKind: kindNormal}, "Czcionka i kolory…", "Font and colors…", 884, 60, 164, 27)
+	addButton(idDaysOpen, buttonSpec{buttonKind: kindNormal}, "Święta i dni…", "Holidays and today…", 712, 60, 164, 27)
 	stepper := func(x int, pl, en string, minus, value, plus int) {
 		label(fontRegular, false, pl, en, x, 97, 64, 20)
-		addButton(minus, buttonSpec{buttonKind: kindNormal}, "−", "−", x+66, 92, 28, 28)
+		addButton(minus, buttonSpec{buttonKind: kindNormal}, "–", "–", x+66, 92, 28, 28)
 		addValue(value, fontSemibold, false, false, 1, x+95, 97, 26, 20)
 		addButton(plus, buttonSpec{buttonKind: kindNormal}, "+", "+", x+122, 92, 28, 28)
 	}
@@ -916,7 +1050,7 @@ func buildWindow(inst uintptr) {
 			r = kindSegmentRight
 		}
 		shape := frameShapes[i]
-		addButton(idFrames0+i, buttonSpec{buttonKind: r, isActive: func() bool { return settings.Calendar.DayFrames == shape }, setTrayIcon: true},
+		addButton(idFrames0+i, buttonSpec{buttonKind: r, isActive: func() bool { return settings.Calendar.DayFrames == shape }, showShape: true},
 			n[0], n[1], 853+i*39, 127, 39, 28)
 	}
 	add(idPreview, previewClass, "", 0, 444, 160, 448, 252)
@@ -924,7 +1058,7 @@ func buildWindow(inst uintptr) {
 
 	addValue(idStyleTitle, fontSemibold, false, false, 0, 922, 160, 134, 20)
 	addValue(idStyleNote, fontRegular, false, true, 0, 922, 182, 134, 40)
-	addButton(idColor, buttonSpec{buttonKind: kindSwatch}, "Kolor tła…", "Color…", 922, 224, 126, 30)
+	addButton(idColor, buttonSpec{buttonKind: kindSwatch, swatch: backgroundColor}, "Kolor tła…", "Color…", 922, 224, 126, 30)
 	label(fontRegular, false, "Przezroczystość", "Transparency", 922, 262, 134, 20)
 	add(idTransparencyValue, "EDIT", "", tabStop|0x2000|0x0080|0x0001, 925, 310, 44, 19) // digits only, centered
 	sendTo(idTransparencyValue, 0x00C5, 3, 0)                                            // EM_LIMITTEXT
@@ -943,4 +1077,7 @@ func buildWindow(inst uintptr) {
 	addButton(idSlideshow, buttonSpec{buttonKind: kindNormal, onBackground: true}, "Ustaw pokaz slajdów", "Set up slideshow", 712, 480, 166, 34)
 	addButton(idCreate, buttonSpec{buttonKind: kindPrimary, onBackground: true}, "Utwórz tapety", "Create wallpapers", 886, 480, 178, 34)
 	addButton(idAuthor, buttonSpec{buttonKind: kindLink, onBackground: true}, "Autor: lepigeon-dev (GitHub)", "Author: lepigeon-dev (GitHub)", 844, 518, 220, 20)
+	addButton(idUpdateLink, buttonSpec{buttonKind: kindUpdate, onBackground: true}, "", "", 428, 518, 400, 20)
+	labels[idUpdateLink] = newVersionText
+	showWindow.Call(controls[idUpdateLink], 0)
 }

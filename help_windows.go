@@ -1,12 +1,5 @@
 package main
 
-import (
-	"syscall"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
-)
-
 // ---------- slideshow instructions ----------
 
 const (
@@ -17,11 +10,7 @@ const (
 
 var helpWindow uintptr // 0 when closed
 
-func closeHelp() {
-	if helpWindow != 0 {
-		user32.NewProc("DestroyWindow").Call(helpWindow)
-	}
-}
+func closeHelp() { closePopup(helpWindow) }
 
 func helpProc(h, m, w, l uintptr) uintptr {
 	switch uint32(m) {
@@ -57,25 +46,9 @@ func helpProc(h, m, w, l uintptr) uintptr {
 // so that the steps remain visible next to Windows settings.
 func openHelp(moved bool) {
 	closeHelp()
-	var inst windows.Handle
-	_ = windows.GetModuleHandleEx(0, nil, &inst)
-	const look, topmost = 0x00C80000, 0x00000008 // caption and system menu; WS_EX_TOPMOST
-	r := [4]int32{0, 0, int32(px(helpWidth)), int32(px(helpHeight))}
-	user32.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&r)), look, 0, topmost)
-	width, height := int(r[2]-r[0]), int(r[3]-r[1])
-	var p [4]int32
-	user32.NewProc("GetWindowRect").Call(mainWindow, uintptr(unsafe.Pointer(&p)))
-	x, y := (int(p[0])+int(p[2])-width)/2, (int(p[1])+int(p[3])-height)/2
-	createWindow := user32.NewProc("CreateWindowExW")
-	helpWindow, _, _ = createWindow.Call(topmost, u16(helpClass), u16(appName), look, uintptr(x), uintptr(y), uintptr(width), uintptr(height), mainWindow, 0, uintptr(inst), 0)
-	if helpWindow == 0 {
+	var add popupAdder
+	if helpWindow, add = newPopup(helpClass, helpWidth, helpHeight, true); helpWindow == 0 {
 		return
-	}
-	setDarkTitle(helpWindow)
-	add := func(id int, className, t string, fnt uintptr, look, x, y, w, h int) uintptr {
-		k, _, _ := createWindow.Call(0, u16(className), u16(t), uintptr(0x50000000|look), px(x), px(y), px(w), px(h), helpWindow, uintptr(id), uintptr(inst), 0)
-		sendMsg.Call(k, 0x0030, fnt, 1) // WM_SETFONT
-		return k
 	}
 	title := tr("Ustaw pokaz slajdów w Windows", "Set up the slideshow in Windows")
 	if moved {
@@ -87,21 +60,7 @@ func openHelp(moved bool) {
 	add(0, "STATIC", tr("(ścieżkę można zaznaczyć i skopiować)", "(you can select and copy the path)"), fontRegular, 0x80, 34, 94, helpWidth-60, 20)
 	add(0, "EDIT", paths.output, fontRegular, 0x00010000|0x0880, 30, 125, helpWidth-60, 19) // read-only
 	add(0, "STATIC", tr("3. Ustaw dopasowanie „Wypełnij”.", "3. Set the fit to “Fill”."), fontRegular, 0x80, 20, 162, helpWidth-40, 20)
-	button := func(id int, kind buttonKind, t string, x int) {
-		buttons[id] = buttonSpec{buttonKind: kind}
-		labels[id] = func() string { return t }
-		k := add(id, "BUTTON", t, fontRegular, 0x00010000|0x0B, x, 198, 130, 34) // BS_OWNERDRAW
-		comctl32.NewProc("SetWindowSubclass").Call(k, subclassProc, 1, 0)
-	}
-	button(idHelpOK, kindNormal, "OK", helpWidth-20-130-8-130)
-	button(idHelpGo, kindPrimary, tr("Przejdź", "Go"), helpWidth-20-130)
-	showWindow.Call(helpWindow, 5)
-	user32.NewProc("SetForegroundWindow").Call(helpWindow)
-}
-
-func registerHelp(inst, cursor, icon uintptr) {
-	n, _ := windows.UTF16PtrFromString(helpClass)
-	wc := wndClass{WndProc: syscall.NewCallback(helpProc), Instance: inst, Cursor: cursor, Icon: icon, IconSm: icon, ClassName: n}
-	wc.Size = uint32(unsafe.Sizeof(wc))
-	user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc)))
+	add.button(idHelpOK, buttonSpec{buttonKind: kindNormal}, "OK", helpWidth-20-130-8-130, 198, 130, 34)
+	add.button(idHelpGo, buttonSpec{buttonKind: kindPrimary}, tr("Przejdź", "Go"), helpWidth-20-130, 198, 130, 34)
+	showPopup(helpWindow)
 }

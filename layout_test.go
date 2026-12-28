@@ -9,15 +9,15 @@ func TestLayout(t *testing.T) {
 				for a := 0; a < 30; a += 3 {
 					for b := 0; b < 30; b += 4 {
 						k := calendar{MonthsBack: a, MonthsAhead: b, Mode: tr, Scale: scalePct, Positions: []position{{0, 99, 0}, {1, 0, 0}, {-1, 0, 0}}}
-						pal, w := k.grid(e[0], e[1])
+						cols, w := k.grid(e[0], e[1])
 						pos := k.arrange(e[0], e[1])
-						if len(pos) != min(a+b+1, pal*w) {
-							t.Fatal(e, k, len(pos), pal, w)
+						if len(pos) != min(a+b+1, cols*w) {
+							t.Fatal(e, k, len(pos), cols, w)
 						}
 						z, found := map[[2]int]bool{}, false
 						for _, p := range pos {
 							m := [2]int{p.Column, p.Row}
-							if z[m] || m[0] < 0 || m[1] < 0 || m[0] >= pal || m[1] >= w {
+							if z[m] || m[0] < 0 || m[1] < 0 || m[0] >= cols || m[1] >= w {
 								t.Fatal("bad position", e, k, p)
 							}
 							z[m] = true
@@ -29,8 +29,8 @@ func TestLayout(t *testing.T) {
 					}
 				}
 			}
-			pal, w := calendar{Scale: scalePct}.grid(e[0], e[1])
-			t.Log(e, scalePct, pal, w)
+			cols, w := calendar{Scale: scalePct}.grid(e[0], e[1])
+			t.Log(e, scalePct, cols, w)
 		}
 	}
 	k := defaultCalendar().move(0, 3, 1, 1920, 1080).move(1, 3, 1, 1920, 1080)

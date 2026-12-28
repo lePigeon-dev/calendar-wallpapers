@@ -5,3 +5,5 @@
 *.ico binary
 *.otf binary
 *.syso binary
+*.ttf binary
+*.gz binary

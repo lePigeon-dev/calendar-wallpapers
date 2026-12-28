@@ -54,7 +54,7 @@ func monthDate(m int) time.Time {
 // monthLabel returns the month name and a note on what its style applies to.
 func monthLabel(m int) (string, string) {
 	d := monthDate(m)
-	n := fmt.Sprintf("%s %d", monthNames[language][d.Month()-1], d.Year())
+	n := monthTitle(d)
 	switch {
 	case m == 0:
 		return n, tr("zawsze obecny miesiąc", "always the current month")
@@ -109,6 +109,12 @@ func onSlider(id, pos int, dragged bool) {
 	switch id {
 	case idScale:
 		settings.Calendar.Scale = pos * 5
+	case idTextScale:
+		settings.Calendar.TextScale = pos * 5
+		refreshText()
+	case idOutlineStrength:
+		settings.Calendar.OutlineStrength = pos * 10
+		refreshText()
 	case idTransparency:
 		look := settings.Calendar.monthStyle(selected)
 		if n := 100 - pos; n != look.Opacity {
@@ -132,17 +138,16 @@ type chooseColor struct {
 	Data, Hook, Template uintptr
 }
 
-func pickColor() {
-	look := settings.Calendar.monthStyle(selected)
-	c := chooseColor{Owner: mainWindow, Result: uint32(look.R) | uint32(look.G)<<8 | uint32(look.B)<<16, Custom: &customColors[0], Flags: 1 | 2}
+func pickColor(owner uintptr, current rgb) (rgb, bool) {
+	c := chooseColor{Owner: owner, Result: uint32(current.R) | uint32(current.G)<<8 | uint32(current.B)<<16, Custom: &customColors[0], Flags: 1 | 2}
 	c.Size = uint32(unsafe.Sizeof(c))
 	r, _, _ := windows.NewLazySystemDLL("comdlg32.dll").NewProc("ChooseColorW").Call(uintptr(unsafe.Pointer(&c)))
-	if r == 0 {
-		return
-	}
-	look.R, look.G, look.B = uint8(c.Result), uint8(c.Result>>8), uint8(c.Result>>16)
-	settings.Calendar.setStyle(selected, look)
-	onLayoutChanged()
+	return rgb{uint8(c.Result), uint8(c.Result >> 8), uint8(c.Result >> 16)}, r != 0
+}
+
+func backgroundColor() rgb {
+	look := settings.Calendar.monthStyle(selected)
+	return rgb{look.R, look.G, look.B}
 }
 
 func previewScreenSize() (int, int) {
@@ -156,14 +161,14 @@ func previewScreenSize() (int, int) {
 func refreshLayout() {
 	w, h := previewScreenSize()
 	settings.Calendar = settings.Calendar.normalized()
-	pal, rows := settings.Calendar.grid(w, h)
+	cols, rows := settings.Calendar.grid(w, h)
 	total := settings.Calendar.MonthsBack + settings.Calendar.MonthsAhead + 1
 	setLabel(idBackValue, fmt.Sprint(settings.Calendar.MonthsBack))
 	setLabel(idAheadValue, fmt.Sprint(settings.Calendar.MonthsAhead))
 	setEnabled(idBackMinus, settings.Calendar.MonthsBack > 0 && !busy)
 	setEnabled(idAheadMinus, settings.Calendar.MonthsAhead > 0 && !busy)
-	setEnabled(idBackPlus, total < pal*rows && !busy)
-	setEnabled(idAheadPlus, total < pal*rows && !busy)
+	setEnabled(idBackPlus, total < cols*rows && !busy)
+	setEnabled(idAheadPlus, total < cols*rows && !busy)
 	setLabel(idScaleLabel, fmt.Sprintf(tr("Rozmiar: %d%%", "Size: %d%%"), settings.Calendar.Scale))
 	setSlider(idScale, settings.Calendar.Scale/5)
 	for _, id := range []int{idStacked, idSideBySide, idMonday, idSunday, idFrames0, idFrames1, idFrames2, idFrames3, idFrames4} {
@@ -177,14 +182,17 @@ func refreshLayout() {
 		selected = 0
 	}
 	refreshStyle()
+	for _, id := range []int{idTextSample, idDaysSample} {
+		invalidate(id)
+	}
 	t := tr("Kliknij miesiąc, żeby zmienić jego tło. Przeciągnij, żeby go przestawić.",
 		"Click a month to change its background. Drag it to move it.")
-	if total > pal*rows {
+	if total > cols*rows {
 		t += fmt.Sprintf(tr("\nMieści się tylko %d z %d miesięcy. Zmniejsz rozmiar.",
-			"\nOnly %d of %d months fit. Make the calendars smaller."), pal*rows, total)
+			"\nOnly %d of %d months fit. Make the calendars smaller."), cols*rows, total)
 	} else {
 		t += fmt.Sprintf(tr("\nTwój ekran (%d×%d) mieści do %d miesięcy w tym rozmiarze.",
-			"\nYour screen (%d×%d) fits up to %d months at this size."), w, h, pal*rows)
+			"\nYour screen (%d×%d) fits up to %d months at this size."), w, h, cols*rows)
 	}
 	setLabel(idHint, t)
 }
@@ -206,7 +214,7 @@ func changeCount(back, ahead int) {
 // geometry of the preview: the screen rectangle and the scale of the grid.
 type geometry struct {
 	x, y, w, h, s float64 // s: preview pixels per calendar unit
-	pal, rows     int
+	cols, rows    int
 }
 
 func previewGeometry(h uintptr) geometry {
@@ -216,19 +224,20 @@ func previewGeometry(h uintptr) geometry {
 	k := min(float64(r[2])/float64(ew), float64(r[3])/float64(eh))
 	g := geometry{w: float64(ew) * k, h: float64(eh) * k, s: settings.Calendar.scaleFor(ew, eh) * k}
 	g.x, g.y = (float64(r[2])-g.w)/2, (float64(r[3])-g.h)/2
-	g.pal, g.rows = settings.Calendar.grid(ew, eh)
+	g.cols, g.rows = settings.Calendar.grid(ew, eh)
 	return g
 }
 
-func (g geometry) cell(pal, rows int) [4]int32 {
-	x := g.x + g.w - (calMargin+calWidth+float64(pal)*(calWidth+calGap))*g.s
-	y := g.y + (calMargin+float64(rows)*(calHeight+calGap))*g.s
-	return [4]int32{int32(x), int32(y), int32(x + calWidth*g.s), int32(y + calHeight*g.s)}
+func (g geometry) cell(cols, rows int) [4]int32 {
+	m := settings.Calendar.metrics()
+	x := g.x + g.w - (calMargin+m.width+float64(cols)*(m.width+calGap))*g.s
+	y := g.y + (calMargin+float64(rows)*(m.height+calGap))*g.s
+	return [4]int32{int32(x), int32(y), int32(x + m.width*g.s), int32(y + m.height*g.s)}
 }
 
 func (g geometry) hitTest(l uintptr) (int, int, bool) {
 	x, y := int32(int16(l)), int32(int16(l>>16))
-	for k := 0; k < g.pal; k++ {
+	for k := 0; k < g.cols; k++ {
 		for w := 0; w < g.rows; w++ {
 			if p := g.cell(k, w); x >= p[0] && x < p[2] && y >= p[1] && y < p[3] {
 				return k, w, true
@@ -296,16 +305,9 @@ func previewProc(h, m, w, l uintptr) uintptr {
 	return r
 }
 
-func (g geometry) cellRect(pal, rows int) image.Rectangle {
-	p := g.cell(pal, rows)
+func (g geometry) cellRect(cols, rows int) image.Rectangle {
+	p := g.cell(cols, rows)
 	return image.Rect(int(p[0]), int(p[1]), int(p[2]), int(p[3]))
-}
-
-// blendRoundRect draws a translucent rounded box over the image.
-func blendRoundRect(o *image.RGBA, r image.Rectangle, radius float64, c color.NRGBA) {
-	t := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	fillRoundRect(t, t.Bounds(), radius, c)
-	draw.Draw(o, r, t, image.Point{}, draw.Over)
 }
 
 // paintPreview composes the image in memory with the real photo and colors,
@@ -332,7 +334,7 @@ func paintPreview(h uintptr) {
 	}
 	photoMu.Unlock()
 	corner := 14 * g.s
-	for k := 0; k < g.pal; k++ {
+	for k := 0; k < g.cols; k++ {
 		for w := 0; w < g.rows; w++ {
 			blendRoundRect(o, g.cellRect(k, w), corner, color.NRGBA{255, 255, 255, 45})
 		}
@@ -360,7 +362,7 @@ func paintPreview(h uintptr) {
 			photoMu.Unlock()
 		}
 		dark := needsDarkText(o, r, look)
-		blendRoundRect(o, r, corner, look.textColor())
+		blendRoundRect(o, r, corner, look.fill())
 		labels = append(labels, label{g.cell(p.Column, p.Row), p.Offset, dark})
 	}
 	if dragging && targetCol >= 0 {
@@ -384,7 +386,7 @@ func paintPreview(h uintptr) {
 }
 
 func drawMonthName(dc uintptr, r [4]int32, d time.Time) {
-	short := string([]rune(monthNames[language][d.Month()-1])[:3])
+	short := names().Short[d.Month()-1]
 	center := (r[1] + r[3]) / 2
 	top, bottom := [4]int32{r[0], r[1], r[2], center}, [4]int32{r[0], center, r[2], r[3]}
 	drawText := user32.NewProc("DrawTextW")

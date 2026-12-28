@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -15,10 +16,10 @@ import (
 	"time"
 )
 
-const renderVersion = "4" // increase after changing the rendering, so that all copies are made again
+const renderVersion = "6" // increase after changing the rendering, so that all copies are made again
 
 var photoExts = map[string]bool{".jpg": true, ".jpeg": true, ".jfif": true, ".png": true,
-	".bmp": true, ".gif": true, ".webp": true, ".tif": true, ".tiff": true}
+	".bmp": true, ".gif": true, ".webp": true, ".tif": true, ".tiff": true, ".heic": true, ".heif": true, ".hif": true}
 
 type entry struct {
 	Copy    string
@@ -38,14 +39,20 @@ type userSettings struct {
 	Auto     bool   // run when Windows starts and check for changes
 	Minutes  int    // how often to check; 0 = only when Windows starts
 	TrayIcon bool   // show the icon near the clock
-	Language string // "pl" or "en"
+	Language string // code from languages
 	Theme    string // themeSystem, themeLight or themeDark
 	Output   string // folder for ready wallpapers, relative to Pictures
 	Calendar calendar
+
+	PerMonitor   bool   // separate wallpapers for each screen resolution
+	SlideMinutes int    // how often photos change with PerMonitor
+	CheckUpdates bool   // look for new versions on GitHub
+	AutoUpdate   bool   // install them without asking
+	LastNotice   string // version that the user was already told about
 }
 
 func defaultSettings() userSettings {
-	return userSettings{CleanUp: true, Auto: true, Minutes: 15, TrayIcon: true, Theme: themeSystem, Calendar: defaultCalendar()}
+	return userSettings{CleanUp: true, Auto: true, Minutes: 15, TrayIcon: true, Theme: themeSystem, Calendar: defaultCalendar(), SlideMinutes: 30, CheckUpdates: true}
 }
 
 const (
@@ -83,8 +90,11 @@ func loadSettings(path, systemLanguage string) (userSettings, error) {
 	}
 	u.Calendar = u.Calendar.normalized()
 	u.Minutes = min(max(u.Minutes, 0), maxMinutes)
+	u.SlideMinutes = min(max(u.SlideMinutes, 1), maxMinutes)
 	return u, err
 }
+
+type appPaths struct{ programDir, exe, stateFile, settingsFile, logFile, pictures, output string }
 
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", " ")
@@ -106,6 +116,17 @@ func isInside(p, f string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+var resolutionSuffix = regexp.MustCompile(` \d+x\d+$`)
+
+// isOutput reports whether a folder holds ready wallpapers: it is outDir, or the
+// folder of another resolution, such as "ReadyWallpapers 2560x1440".
+func isOutput(folder, outDir string) bool {
+	base := func(p string) string {
+		return resolutionSuffix.ReplaceAllString(strings.ToLower(filepath.Clean(p)), "")
+	}
+	return base(folder) == base(outDir)
+}
+
 // findPhotos collects photos from a folder and its subfolders, skipping the
 // folder with ready wallpapers. complete is false if something is unreadable.
 func findPhotos(folder, skipDir string, files map[string]os.FileInfo) (complete bool) {
@@ -119,7 +140,7 @@ func findPhotos(folder, skipDir string, files map[string]os.FileInfo) (complete 
 			return nil
 		}
 		if d.IsDir() {
-			if strings.EqualFold(filepath.Clean(p), filepath.Clean(skipDir)) {
+			if isOutput(p, skipDir) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -149,7 +170,8 @@ func firstPhoto(u userSettings, skipDir string) (res string) {
 				return nil
 			}
 			if d.IsDir() {
-				if strings.EqualFold(filepath.Clean(p), filepath.Clean(skipDir)) {
+				// also "ReadyWallpapers 2560x1440" and similar
+				if own := strings.ToLower(filepath.Clean(skipDir)); strings.ToLower(filepath.Clean(p)) == own || strings.HasPrefix(strings.ToLower(filepath.Clean(p)), own+" ") {
 					return filepath.SkipDir
 				}
 				return nil
@@ -283,9 +305,10 @@ func updateWallpapers(u userSettings, outDir, statePath string, w, h int, today 
 	look.W, look.H = w, h
 	res.Total, res.Unavailable = len(pr.files), pr.unavailable
 	layoutHash := fnv.New32a()
-	fmt.Fprint(layoutHash, u.Calendar.normalized().Scale, u.Calendar.SundayFirst, u.Calendar.normalized().DayFrames, language)
-	for _, p := range u.Calendar.arrange(w, h) {
-		fmt.Fprint(layoutHash, p, u.Calendar.monthStyle(p.Offset))
+	calendarJSON, _ := json.Marshal(u.Calendar.normalized())
+	fmt.Fprint(layoutHash, string(calendarJSON), u.Calendar.arrange(w, h), language, u.Calendar.country())
+	if u.Calendar.Today != todayNone { // wallpapers change every day
+		fmt.Fprint(layoutHash, today.Format("2006-01-02"))
 	}
 	cacheKey := fmt.Sprintf("%s|%dx%d|v%s|%08x", today.Format("2006-01"), w, h, renderVersion, layoutHash.Sum32())
 

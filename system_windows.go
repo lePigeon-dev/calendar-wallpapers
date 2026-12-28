@@ -28,8 +28,6 @@ const (
 	exeName      = "CalendarWallpapers.exe"
 )
 
-type appPaths struct{ programDir, exe, stateFile, settingsFile, logFile, pictures, output string }
-
 func resolvePaths() (appPaths, error) {
 	var s appPaths
 	localAppData, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
@@ -51,10 +49,20 @@ func resolvePaths() (appPaths, error) {
 
 func systemLanguage() string {
 	r, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call()
-	if r&0x3FF == 0x15 { // LANG_POLISH
-		return "pl"
+	for _, l := range languages {
+		if uint16(r)&0x3FF == l.windowsID {
+			return l.code
+		}
 	}
 	return "en"
+}
+
+// regionFromWindows returns the country chosen in Windows, for example "PL".
+func regionFromWindows() string {
+	var b [16]uint16
+	id, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetUserGeoID").Call(16)                                           // GEOCLASS_NATION
+	windows.NewLazySystemDLL("kernel32.dll").NewProc("GetGeoInfoW").Call(id, 4, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0) // GEO_ISO2
+	return strings.ToUpper(windows.UTF16ToString(b[:]))
 }
 
 // load also sets the language and the folder for ready wallpapers.
@@ -65,24 +73,14 @@ func (s *appPaths) load() (userSettings, error) {
 	return u, err
 }
 
-func showMessage(drawLabel string, monthStyle uint32) int32 {
-	t, _ := windows.UTF16PtrFromString(drawLabel)
+func showMessage(text string, flags uint32) int32 {
+	t, _ := windows.UTF16PtrFromString(text)
 	n, _ := windows.UTF16PtrFromString(appName)
-	r, _ := windows.MessageBox(windows.HWND(mainWindow), t, n, monthStyle|windows.MB_SETFOREGROUND)
-	return r
-}
-
-// screenSize returns the resolution of the main screen in physical pixels,
-// regardless of 125%, 150% or other scaling.
-func screenSize() (int, int) {
-	var dm [220]byte // DEVMODEW
-	binary.LittleEndian.PutUint16(dm[68:], uint16(len(dm)))
-	proc := windows.NewLazySystemDLL("user32.dll").NewProc("EnumDisplaySettingsW")
-	r, _, _ := proc.Call(0, uintptr(0xFFFFFFFF), uintptr(unsafe.Pointer(&dm[0])))
-	if r == 0 {
-		return 0, 0
+	if rightToLeft() {
+		flags |= 0x00080000 | 0x00100000 // MB_RIGHT, MB_RTLREADING
 	}
-	return int(binary.LittleEndian.Uint32(dm[172:])), int(binary.LittleEndian.Uint32(dm[176:]))
+	r, _ := windows.MessageBox(windows.HWND(mainWindow), t, n, flags|windows.MB_SETFOREGROUND)
+	return r
 }
 
 // lock makes sure only one instance works at a time. The thread must be locked
@@ -105,7 +103,7 @@ func lockNamed(name string, waitMs uint32) (release func(), ok bool) {
 	return func() { windows.ReleaseMutex(h); windows.CloseHandle(h) }, true
 }
 
-func writeLog(s appPaths, drawLabel string) {
+func writeLog(s appPaths, text string) {
 	if i, err := os.Stat(s.logFile); err == nil && i.Size() > 200_000 {
 		os.Remove(s.logFile)
 	}
@@ -114,12 +112,13 @@ func writeLog(s appPaths, drawLabel string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04"), drawLabel)
+	fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04"), text)
 }
 
 func run() {
 	runtime.LockOSThread()
 	setLanguage(systemLanguage())
+	systemRegion = regionFromWindows()
 	s, err := resolvePaths()
 	if err != nil {
 		showMessage(tr("Nie udało się znaleźć folderu Obrazy:\n", "Could not find the Pictures folder:\n")+err.Error(), windows.MB_ICONERROR)
@@ -135,6 +134,9 @@ func run() {
 	case "--uninstall":
 		uninstall(s)
 	default:
+		if startNewerInstalled(s) {
+			return
+		}
 		menu(s, mode == "--tray")
 	}
 }
@@ -148,29 +150,28 @@ func runCheck(s appPaths) {
 	_ = windows.SetPriorityClass(windows.CurrentProcess(), windows.BELOW_NORMAL_PRIORITY_CLASS)
 	u, err := s.load()
 	if err != nil {
-		writeLog(s, tr("nie można odczytać ustawień: ", "cannot read settings: ")+err.Error())
+		writeLog(s, "cannot read settings: "+err.Error())
 		return
 	}
 	if !u.Auto {
 		return
 	}
-	w, h := screenSize()
-	res, err := updateWallpapers(u, s.output, s.stateFile, w, h, time.Now(), nil)
+	res, err := s.updateAll(u, currentSizes(), time.Now(), nil)
 	logResult(s, res, err)
 }
 
 func logResult(s appPaths, res updateResult, err error) {
 	if err != nil {
-		writeLog(s, tr("błąd: ", "error: ")+err.Error())
+		writeLog(s, "error: "+err.Error())
 	}
 	for _, f := range res.Unavailable {
-		writeLog(s, tr("nie można odczytać całego folderu ", "cannot fully read folder ")+f)
+		writeLog(s, "cannot fully read folder "+f)
 	}
 	for _, b := range res.Failed {
-		writeLog(s, tr("pominięto ", "skipped ")+b)
+		writeLog(s, "skipped "+b)
 	}
 	if res.Created+res.Removed > 0 {
-		writeLog(s, fmt.Sprintf(tr("utworzono %d, usunięto zbędnych %d", "created %d, removed unneeded %d"), res.Created, res.Removed))
+		writeLog(s, fmt.Sprintf("created %d, removed unneeded %d", res.Created, res.Removed))
 	}
 }
 
@@ -199,6 +200,8 @@ func install(s appPaths, u userSettings) (warning string, err error) {
 	}
 	if k, _, e := registry.CreateKey(registry.CURRENT_USER, uninstallKey, registry.SET_VALUE); e == nil {
 		_ = k.SetStringValue("DisplayName", appName)
+		_ = k.SetStringValue("DisplayVersion", appVersion)
+		_ = k.SetStringValue("Publisher", "lepigeon-dev")
 		_ = k.SetStringValue("UninstallString", `"`+s.exe+`" --uninstall`)
 		_ = k.SetStringValue("DisplayIcon", s.exe)
 		_ = k.SetDWordValue("NoModify", 1)
@@ -343,8 +346,8 @@ func uninstall(s appPaths) {
 	err := disableAutostart()
 	_ = registry.DeleteKey(registry.CURRENT_USER, uninstallKey)
 	if err != nil {
-		showMessage(tr("Program wyłączono, ale nie udało się usunąć zadania „"+taskName+"” z Harmonogramu zadań. Usuń je tam ręcznie.",
-			"The program is off, but the task \""+taskName+"\" could not be removed from Task Scheduler. Please remove it there.")+"\n\n"+err.Error(), windows.MB_ICONWARNING)
+		showMessage(tr("Program wyłączono, ale nie udało się usunąć zadania z Harmonogramu zadań. Usuń je tam ręcznie.",
+			"The program is off, but its task could not be removed from Task Scheduler. Please remove it there.")+"\n\n"+err.Error(), windows.MB_ICONWARNING)
 		return
 	}
 	showMessage(tr("Kalendarz został wyłączony. W ustawieniach tła wybierz teraz inną tapetę.",

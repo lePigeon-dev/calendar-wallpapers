@@ -64,7 +64,7 @@ func applyTheme() {
 	if darkActive {
 		pal = darkPalette
 	}
-	deleteObject, createBrush := gdi32.NewProc("DeleteObject"), gdi32.NewProc("CreateSolidBrush")
+	createBrush := gdi32.NewProc("CreateSolidBrush")
 	deleteObject.Call(backgroundBrush)
 	deleteObject.Call(cardBrush)
 	backgroundBrush, _, _ = createBrush.Call(colorRef(pal.background))
@@ -77,7 +77,7 @@ func applyTheme() {
 	if darkActive {
 		listTheme = "DarkMode_Explorer"
 	}
-	closeHelp()
+	closePopups()
 	setDarkTitle(mainWindow)
 	if p := windows.NewLazySystemDLL("uxtheme.dll").NewProc("SetWindowTheme"); p.Find() == nil {
 		p.Call(controls[idFolderList], u16(listTheme), 0) // scroll bar
@@ -94,14 +94,19 @@ const (
 	kindSegmentLeft
 	kindSegmentMiddle // middle one
 	kindSegmentRight
-	kindSwatch // button with a color swatch
-	kindLink   // web link
+	kindSwatch   // button with a color swatch
+	kindDropdown // opens a list
+	kindChoice   // one of several options, highlighted when active
+	kindLink     // web link
+	kindUpdate   // link about a new version
 )
 
 type buttonSpec struct {
 	buttonKind   buttonKind
 	onBackground bool        // sits on the window background, not on a card
-	setTrayIcon  bool        // shows a frame shape instead of text
+	showShape    bool        // shows a frame shape instead of text
+	fontFor      string      // language whose font is used for the text
+	swatch       func() rgb  // color shown by kindSwatch
 	isActive     func() bool // toggle is on or segment is selected
 }
 
@@ -113,16 +118,16 @@ type slider struct {
 }
 
 var (
-	fontRegular, fontSemibold, fontTitle, fontSmall, fontLink uintptr
-	buttons                                                   = map[int]buttonSpec{}
-	sliders                                                   = map[int]*slider{}
-	onBackground                                              = map[uintptr]bool{} // labels on the window background
-	mutedLabels                                               = map[uintptr]bool{} // secondary labels
-	hoveredButton                                             uintptr
-	backgroundBrush, cardBrush                                uintptr
-	windowDPI                                                 = 96
-	drawTextW                                                 = user32.NewProc("DrawTextW")
-	subclassProc                                              = syscall.NewCallback(buttonProc)
+	buttons                    = map[int]buttonSpec{}
+	sliders                    = map[int]*slider{}
+	onBackground               = map[uintptr]bool{} // labels on the window background
+	mutedLabels                = map[uintptr]bool{} // secondary labels
+	hoveredButton              uintptr
+	backgroundBrush, cardBrush uintptr
+	deleteObject               = gdi32.NewProc("DeleteObject")
+	windowDPI                  = 96
+	drawTextW                  = user32.NewProc("DrawTextW")
+	subclassProc               = syscall.NewCallback(buttonProc)
 )
 
 func pxi(v int) int     { return v * windowDPI / 96 }
@@ -137,18 +142,6 @@ func setEnabled(id int, on bool) {
 		v = 1
 	}
 	enableWindow.Call(controls[id], v)
-}
-
-func createFonts() {
-	makeFont := func(fontSize, weight, underline int, typeface string) uintptr {
-		f, _, _ := gdi32.NewProc("CreateFontW").Call(^(px(fontSize) - 1), 0, 0, 0, uintptr(weight), 0, uintptr(underline), 0, 1, 0, 0, 5, 0, u16(typeface))
-		return f
-	}
-	fontRegular = makeFont(15, 400, 0, "Segoe UI")
-	fontSemibold = makeFont(15, 600, 0, "Segoe UI Semibold")
-	fontTitle = makeFont(20, 600, 0, "Segoe UI Semibold")
-	fontLink = makeFont(15, 400, 1, "Segoe UI")
-	fontSmall = makeFont(12, 600, 0, "Segoe UI Semibold")
 }
 
 // memoryDC creates a GDI context holding the image. Text is drawn on it
@@ -185,6 +178,9 @@ func blit(dc, mem uintptr, x, y, w, h int) {
 }
 
 func drawTextIn(mem, fnt uintptr, t string, r [4]int32, textColor, flags uintptr) {
+	if rightToLeft() {
+		flags |= 0x20000 // DT_RTLREADING
+	}
 	gdi32.NewProc("SelectObject").Call(mem, fnt)
 	gdi32.NewProc("SetTextColor").Call(mem, textColor)
 	drawTextW.Call(mem, u16(t), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x20|0x800) // single line, no & shortcuts
@@ -215,6 +211,12 @@ func setDarkTitle(h uintptr) {
 // imageRect scales a rectangle given for 100% scaling.
 func imageRect(x, y, w, h int) image.Rectangle {
 	return image.Rect(pxi(x), pxi(y), pxi(x+w), pxi(y+h))
+}
+
+func paintCard(dc uintptr, w, h int) {
+	mem, done := memoryDC(dc, newCanvas(pxi(w), pxi(h), pal.card))
+	defer done()
+	blit(dc, mem, 0, 0, pxi(w), pxi(h))
 }
 
 // ---------- window background with cards ----------
@@ -294,7 +296,7 @@ func paintButton(d *drawItem) {
 	r := [4]int32{0, 0, int32(w), int32(h)}
 	flags := uintptr(0x1 | 0x4) // centered
 	cell := o.Rect
-	if focused && p.buttonKind != kindToggle && p.buttonKind != kindSegmentLeft && p.buttonKind != kindSegmentMiddle && p.buttonKind != kindSegmentRight && p.buttonKind != kindLink {
+	if focused && p.buttonKind != kindToggle && p.buttonKind != kindSegmentLeft && p.buttonKind != kindSegmentMiddle && p.buttonKind != kindSegmentRight && p.buttonKind != kindLink && p.buttonKind != kindUpdate {
 		blendRoundRect(o, cell, pxf(7), color.NRGBA{pal.accent.R, pal.accent.G, pal.accent.B, 90})
 		cell = cell.Inset(max(1, pxi(2)))
 	}
@@ -311,16 +313,32 @@ func paintButton(d *drawItem) {
 		}
 		blendRoundRect(o, cell, pxf(6), c)
 		textColor, fnt = 0xFFFFFF, fontSemibold
-	case kindNormal, kindSwatch:
+	case kindNormal, kindSwatch, kindChoice, kindDropdown:
 		c := pal.card
 		if pressed {
 			c = pal.border
 		} else if hovered {
 			c = pal.hover
 		}
-		drawBox(o, cell, pxf(6), c, pal.strongBorder)
+		if active {
+			drawBox(o, cell, pxf(6), pal.accent, pal.accent)
+			drawBox(o, cell.Inset(max(1, pxi(1))), pxf(5), pal.selected, pal.selected)
+			textColor, fnt = colorRef(pal.accentText), fontSemibold
+		} else {
+			drawBox(o, cell, pxf(6), c, pal.strongBorder)
+		}
+		if p.buttonKind == kindDropdown {
+			arrow := color.RGBA{pal.muted.R, pal.muted.G, pal.muted.B, 255}
+			size := pxi(5)
+			for y := 0; y < size; y++ {
+				for x := y - size + 1; x < size-y; x++ {
+					o.Set(w-pxi(16)+x, h/2-size/2+y, arrow)
+				}
+			}
+			r[2] = int32(w - pxi(22))
+		}
 		if p.buttonKind == kindSwatch {
-			look := settings.Calendar.monthStyle(selected)
+			look := p.swatch()
 			b := pxi(16)
 			drawBox(o, image.Rect(pxi(10), (h-b)/2, pxi(10)+b, (h-b)/2+b), pxf(4), color.NRGBA{look.R, look.G, look.B, 255}, pal.strongBorder)
 			r[0] = int32(pxi(26))
@@ -357,6 +375,12 @@ func paintButton(d *drawItem) {
 			textColor, fnt = colorRef(pal.accentText), fontLink
 		}
 		flags = 0x2 | 0x4 // right-aligned
+	case kindUpdate:
+		textColor, fnt = colorRef(pal.accentText), fontSemibold
+		if hovered || focused {
+			fnt = fontLink
+		}
+		flags = 0x4
 	case kindToggle:
 		trackW, dest := pxi(36), pxi(20)
 		y := (h - dest) / 2
@@ -384,12 +408,20 @@ func paintButton(d *drawItem) {
 		r[0] = int32(trackW + pxi(10))
 		flags = 0x4
 	}
-	if p.setTrayIcon {
+	if p.showShape {
 		paintShape(o, frameShapes[int(d.CtlID)-idFrames0], uint32(textColor))
 		t = ""
 	}
 	mem, done := memoryDC(d.DC, o)
 	defer done()
+	if p.fontFor != "" {
+		fnt = nameFont(p.fontFor)
+	}
+	margin := pxi(6)
+	if p.buttonKind == kindToggle || p.buttonKind == kindLink || p.buttonKind == kindUpdate {
+		margin = 0
+	}
+	fnt = fitFont(mem, fnt, t, int(r[2]-r[0])-2*margin, h, false)
 	drawTextIn(mem, fnt, t, r, textColor, flags)
 	blit(d.DC, mem, int(d.Rc[0]), int(d.Rc[1]), w, h)
 }

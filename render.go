@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -15,183 +14,16 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
+	_ "github.com/gen2brain/h265/heic"
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
-	"golang.org/x/image/font"
-	"golang.org/x/image/font/opentype"
-	"golang.org/x/image/math/fixed"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
 
-//go:embed fonts/Inter-Medium.otf
-var fontMedium []byte
-
-//go:embed fonts/Inter-Bold.otf
-var fontBold []byte
-
-// ---------- calendar ----------
-
-// monthImage is one rendered month. The text comes in two versions, and the one
-// that is easier to read on the given photo is used.
-type monthImage struct {
-	r                   image.Rectangle
-	background          *image.RGBA
-	lightText, darkText *image.RGBA
-	look                monthStyle
-}
-
-func (s monthStyle) textColor() color.NRGBA {
-	return color.NRGBA{s.R, s.G, s.B, uint8(s.Opacity * 255 / 100)}
-}
-
-func renderMonths(w, h int, today time.Time, k calendar) ([]monthImage, error) {
-	s := k.normalized().scaleFor(w, h)
-	px := func(v float64) int { return int(math.Round(v * s)) }
-
-	face := func(ttf []byte, size float64) (font.Face, error) {
-		f, err := opentype.Parse(ttf)
-		if err != nil {
-			return nil, err
-		}
-		return opentype.NewFace(f, &opentype.FaceOptions{Size: math.Max(1, math.Round(size*s)), DPI: 72, Hinting: font.HintingNone})
-	}
-	titleFace, err := face(fontBold, 20)
-	if err != nil {
-		return nil, err
-	}
-	weekdayFace, err := face(fontMedium, 14)
-	if err != nil {
-		return nil, err
-	}
-	frames := k.normalized().DayFrames
-	numberSize, numberBaseline := 18.0, 85.0
-	if frames != framesNone { // smaller digits, so that they fit in the shape
-		numberSize, numberBaseline = 15, 84
-	}
-	numberFace, err := face(fontMedium, numberSize)
-	if err != nil {
-		return nil, err
-	}
-	const rowHeight, sidePad = 27.0, 12.0
-	pal := (calWidth - 2*sidePad) / 7
-	columnOf := func(d time.Weekday) int { // column of the given weekday
-		if k.SundayFirst {
-			return int(d)
-		}
-		return (int(d) + 6) % 7
-	}
-
-	labels := func(canvas *image.RGBA, dx, dy float64, first time.Time, kindNormal, header, sunday color.Color) {
-		drawLabel := func(f font.Face, t string, cx, baseline float64, c color.Color) {
-			d := font.Drawer{Dst: canvas, Src: image.NewUniform(c), Face: f}
-			// Every text starts on a whole pixel, otherwise its edges are blurred.
-			x := math.Round(cx*s+dx-float64(d.MeasureString(t))/128) * 64
-			y := math.Round(baseline*s+dy) * 64
-			d.Dot = fixed.Point26_6{X: fixed.Int26_6(x), Y: fixed.Int26_6(y)}
-			if f != numberFace {
-				d.DrawString(t)
-				return
-			}
-			for _, r := range t {
-				d.DrawString(string(r))
-				d.Dot.X = fixed.I(d.Dot.X.Round())
-			}
-		}
-		center := func(k int) float64 { return sidePad + (float64(k)+0.5)*pal }
-		drawLabel(titleFace, monthNames[language][first.Month()-1]+" "+strconv.Itoa(first.Year()), calWidth/2, 30, kindNormal)
-		for d := time.Sunday; d <= time.Saturday; d++ {
-			c := header
-			if d == time.Sunday {
-				c = sunday
-			}
-			drawLabel(weekdayFace, weekdayNames[language][d], center(columnOf(d)), 55, c)
-		}
-		days := first.AddDate(0, 1, -1).Day()
-		for d := 1; d <= days; d++ {
-			pos := columnOf(first.Weekday()) + d - 1
-			c := kindNormal
-			if (int(first.Weekday())+d-1)%7 == 0 {
-				c = sunday
-			}
-			drawLabel(numberFace, strconv.Itoa(d), center(pos%7), numberBaseline+float64(pos/7)*rowHeight, c)
-		}
-	}
-
-	// drawFrames draws pixel-aligned frames around the day numbers.
-	drawFrames := func(canvas *image.RGBA, first time.Time, kindNormal, sunday color.NRGBA) {
-		if frames == framesNone {
-			return
-		}
-		outlines := [2]*image.Alpha{image.NewAlpha(canvas.Rect), image.NewAlpha(canvas.Rect)}
-		centers := [2]*image.Alpha{image.NewAlpha(canvas.Rect), image.NewAlpha(canvas.Rect)}
-		thickness := max(1, int(math.Round(s)))
-		days := first.AddDate(0, 1, -1).Day()
-		for d := 1; d <= days; d++ {
-			pos := columnOf(first.Weekday()) + d - 1
-			nd := 0
-			if (int(first.Weekday())+d-1)%7 == 0 && frames != framesGrid {
-				nd = 1
-			}
-			cx, cy := (sidePad+(float64(pos%7)+0.5)*pal)*s, (78.5+float64(pos/7)*rowHeight)*s
-			var r image.Rectangle
-			radius := 0.0
-			if frames == framesGrid {
-				px := func(v float64) int { return int(math.Round(v)) }
-				r = image.Rect(px(cx-pal*s/2), px(cy-rowHeight*s/2), px(cx+pal*s/2)+thickness, px(cy+rowHeight*s/2)+thickness)
-			} else {
-				b := int(math.Round(25 * s))
-				x, y := int(math.Round(cx-float64(b)/2)), int(math.Round(cy-float64(b)/2))
-				r = image.Rect(x, y, x+b, y+b)
-				switch frames {
-				case framesRounded:
-					radius = 7 * s
-				case framesCircle:
-					radius = float64(b) / 2
-				}
-			}
-			frameMask(outlines[nd], centers[nd], r, radius, thickness)
-		}
-		for i, c := range []color.NRGBA{kindNormal, sunday} {
-			c.A = 26
-			draw.DrawMask(canvas, canvas.Rect, image.NewUniform(c), image.Point{}, centers[i], image.Point{}, draw.Over)
-			c.A = 135
-			draw.DrawMask(canvas, canvas.Rect, image.NewUniform(c), image.Point{}, outlines[i], image.Point{}, draw.Over)
-		}
-	}
-
-	var res []monthImage
-	for _, p := range k.arrange(w, h) {
-		first := time.Date(today.Year(), today.Month()+time.Month(p.Offset), 1, 12, 0, 0, 0, time.UTC)
-		x0 := float64(w)/s - calMargin - calWidth - float64(p.Column)*(calWidth+calGap)
-		y0 := calMargin + float64(p.Row)*(calHeight+calGap)
-		look := k.monthStyle(p.Offset)
-		g := monthImage{r: image.Rect(px(x0), px(y0), px(x0+calWidth), px(y0+calHeight)), look: look}
-		b := image.Rect(0, 0, g.r.Dx(), g.r.Dy())
-		g.background, g.lightText, g.darkText = image.NewRGBA(b), image.NewRGBA(b), image.NewRGBA(b)
-		fillRoundRect(g.background, b, float64(px(14)), look.textColor())
-
-		drawFrames(g.lightText, first, color.NRGBA{255, 255, 255, 255}, color.NRGBA{255, 168, 162, 255})
-		drawFrames(g.darkText, first, color.NRGBA{18, 22, 30, 255}, color.NRGBA{170, 16, 20, 255})
-		if look.Opacity < 50 { // on a faint background the digits get an outline
-			a := uint8(110 - look.Opacity)
-			o := math.Max(1, math.Round(1.1*s))
-			for _, q := range [][2]float64{{o, 0}, {-o, 0}, {0, o}, {0, -o}} {
-				shadow := color.NRGBA{0, 0, 0, a}
-				labels(g.lightText, q[0], q[1], first, shadow, shadow, shadow)
-				shadow = color.NRGBA{255, 255, 255, a}
-				labels(g.darkText, q[0], q[1], first, shadow, shadow, shadow)
-			}
-		}
-		labels(g.lightText, 0, 0, first, color.NRGBA{255, 255, 255, 255}, color.NRGBA{215, 220, 227, 255}, color.NRGBA{255, 168, 162, 255})
-		labels(g.darkText, 0, 0, first, color.NRGBA{18, 22, 30, 255}, color.NRGBA{50, 56, 66, 255}, color.NRGBA{170, 16, 20, 255})
-		res = append(res, g)
-	}
-	return res, nil
-}
+// ---------- calendar on a photo ----------
 
 func drawMonths(t *image.RGBA, months []monthImage) {
 	for _, g := range months {
@@ -247,6 +79,13 @@ func frameMask(outlineMask, center *image.Alpha, r image.Rectangle, radius float
 	}
 }
 
+// blendRoundRect draws a translucent rounded box over the image.
+func blendRoundRect(o *image.RGBA, r image.Rectangle, radius float64, c color.NRGBA) {
+	t := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	fillRoundRect(t, t.Bounds(), radius, c)
+	draw.Draw(o, r, t, image.Point{}, draw.Over)
+}
+
 func fillRoundRect(img *image.RGBA, r image.Rectangle, radius float64, c color.NRGBA) {
 	cx, cy := float64(r.Min.X+r.Max.X)/2, float64(r.Min.Y+r.Max.Y)/2
 	hx, hy := float64(r.Dx())/2-radius, float64(r.Dy())/2-radius
@@ -275,13 +114,22 @@ func load(filePath string) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	return rotate(img, exifOrientation(b)), nil
+	img = rotate(img, exifOrientation(b))
+	if isDisplayP3(b) {
+		return p3Photo{img}, nil
+	}
+	return img, nil
 }
 
 // fitToScreen scales the photo exactly to the screen size. Similar proportions
 // are cropped at the edges. Very different ones, such as portrait photos, are
 // shown whole on a blurred background.
 func fitToScreen(src image.Image, w, h int) *image.RGBA {
+	if p, ok := src.(p3Photo); ok {
+		dst := fitToScreen(p.Image, w, h)
+		displayP3ToSRGB(dst)
+		return dst
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Bounds(), image.Black, image.Point{}, draw.Src) // background for transparent PNGs
 	b := src.Bounds()

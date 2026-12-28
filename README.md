@@ -6,6 +6,10 @@ A small Windows program that draws a calendar on copies of your photos, so you c
 
 ![Main window, dark theme](docs/app-dark.png)
 
+![Holidays, today and week numbers](docs/holidays-and-today.png)
+
+![Font and color settings](docs/font-and-colors.png)
+
 | Default look | Your own colors, side by side |
 | --- | --- |
 | ![Wallpaper with three months stacked](docs/wallpaper-1.jpg) | ![Wallpaper with four months in a row](docs/wallpaper-2.jpg) |
@@ -14,17 +18,24 @@ A small Windows program that draws a calendar on copies of your photos, so you c
 
 - Any number of months back and ahead, stacked, side by side, or dragged anywhere on a grid
 - Size from 50% to 200%, week starting on Monday or Sunday
+- Month names, weekdays and digits in 19 languages, the same as the window
+- Official holidays of 246 countries until 2040, with a searchable country list and your own color
+- Today in bold or on a colored background, optional week numbers
+- Five fonts, text size from 50% to 200%, custom colors for text and Sundays
+- Text outline: automatic, or with your own color and strength
 - Optional frames around the day numbers: squares, rounded, circles or a grid
 - Separate background color and transparency for every month
-- Digits switch between light and dark depending on the photo behind them
+- Automatic text colors that turn light or dark depending on the photo behind them
 - Several photo folders at once, including subfolders
 - Checks for new photos and month changes at startup and every chosen number of minutes
 - Removes its own outdated copies
 - Runs in the background with an optional icon near the clock
-- Light, dark and system theme; window and calendars in English or Polish
-- One `.exe`, no installer, no administrator rights, no network connections
+- Optional separate wallpapers for monitors with different resolutions
+- Tells you about new versions and can install them, also automatically
+- Light, dark and system theme
+- One `.exe`, no installer, no administrator rights
 
-Supported photos: JPG, PNG, BMP, GIF, WebP, TIFF. HEIC is not supported.
+Supported photos: JPG, PNG, BMP, GIF, WebP, TIFF and HEIC (iPhone).
 
 ## Getting started
 
@@ -37,16 +48,23 @@ You only do this once.
 
 ## Good to know
 
-- Each photo is scaled to your main screen before the calendar is drawn, so the digits stay sharp. On a second screen with a different resolution Windows scales the picture, and the calendar may look softer.
+- Each photo is scaled to your main screen before the calendar is drawn, so the digits stay sharp. If your monitors have different resolutions, turn on **More settings › Separate wallpapers for each resolution**. Windows has one slideshow folder for all monitors, so the program then changes the photos itself and must stay running. Extra copies are made only for resolutions that differ. They are deleted when you turn the option off, or 30 days after a monitor was last connected.
 - Wallpapers are saved as PNG, because Windows compresses JPEG wallpapers again. Expect about 1 to 4 MB per photo at 1920×1080.
+- With today highlighted, all wallpapers are created again once a day.
+- Week numbers follow ISO 8601 when the week starts on Monday, and the US system when it starts on Sunday.
+- The holiday country follows the region set in Windows if the chosen language is used there. Holidays are calculated in advance: those that depend on the moon or on government decisions may move by a day or more, and regional ones are not included.
 - After a month change, the wallpaper on screen may show the old calendar until the next slide.
+
+### Network connections
+
+The program connects only to GitHub, to check once a day for a new version and to download it if you agree. Nothing about you or your photos is sent. A downloaded version is started only if its SHA-256 checksum matches the one published by GitHub. You can turn the check off in **More settings**.
 
 ### What the program changes in Windows
 
 | What | Where |
 | --- | --- |
 | Program copy, settings, log | `%LOCALAPPDATA%\CalendarWallpapers` |
-| Ready wallpapers | `CalendarWallpapers\ReadyWallpapers` in your **Pictures** folder |
+| Ready wallpapers | `CalendarWallpapers\ReadyWallpapers` in your **Pictures** folder, plus folders such as `ReadyWallpapers 2560x1440` for other monitors |
 | Startup entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Periodic check | a Task Scheduler task named `Calendar Wallpapers` |
 
@@ -70,18 +88,24 @@ cd resources
 windres app.rc -O coff -o ../resources_windows_amd64.syso
 ```
 
-To publish a release, push a tag such as `v1.6.0`. GitHub Actions builds the program and attaches it to the release.
+To publish a release, push a tag such as `v1.8.0`. GitHub Actions builds the program and attaches it to the release. The version number is in `update.go` and `resources/app.rc`. The program finds a new version only if the release has a tag like `v1.8.0` and an attached file whose name starts with `CalendarWallpapers` and ends with `.exe`.
 
 ### Code overview
 
 | File | Contents |
 | --- | --- |
 | `main.go` | settings, finding photos, creating and cleaning up copies |
+| `fonts.go` | bundled fonts |
 | `output.go` | folder for ready wallpapers |
-| `render.go` | reading and scaling photos, drawing the calendar, saving PNG |
+| `render.go`, `photo_color.go` | reading and scaling photos, saving PNG |
+| `render_month.go` | drawing one month |
+| `calendar_data.go`, `data/` | names of months and days, countries, holidays |
+| `screens.go`, `monitors_windows.go` | wallpapers for several resolutions |
+| `update.go`, `update_windows.go` | new versions |
 | `layout.go` | calendar layout and styles |
-| `language.go` | languages |
-| `window_windows.go`, `controls_windows.go`, `preview_windows.go`, `help_windows.go` | window, controls, preview and slideshow instructions |
+| `language.go`, `translations/` | languages of the window |
+| `window_windows.go`, `controls_windows.go`, `preview_windows.go`, `popup_windows.go`, `text_windows.go`, `days_windows.go`, `more_windows.go`, `help_windows.go` | windows, controls and preview |
+| `tools/` | Python scripts that generated `data/` and the reduced fonts; not needed for building |
 | `tray_windows.go`, `system_windows.go` | tray icon, startup, Task Scheduler |
 | `legacy.go`, `legacy_windows.go` | moving settings from versions 1–4, which had a Polish name |
 
@@ -90,6 +114,10 @@ The drawing part also runs on Linux and macOS, which helps with testing:
 ```sh
 go run . --test "photos" "output" 1920x1080 2026-12-28 '{"MonthsBack":1,"MonthsAhead":2,"Mode":"side","Scale":100}' en
 ```
+
+### Adding or correcting a translation
+
+Each file in `translations/` maps the English texts to one language. The translations other than Polish were not checked by native speakers, so corrections are welcome. `go test` reports missing texts and wrong placeholders. To add a language, create a new file and add one line to `languages` in `language.go`.
 
 ## Author
 
@@ -101,5 +129,8 @@ See [LICENSE.txt](LICENSE.txt).
 
 ## Third-party components
 
-- [Inter](https://github.com/rsms/inter) font, [SIL Open Font License 1.1](fonts/OFL.txt)
+- Fonts under the SIL Open Font License 1.1: [Inter](fonts/Inter-OFL.txt), [Nunito](fonts/Nunito-OFL.txt), [Bitter](fonts/Bitter-OFL.txt), [Oswald](fonts/Oswald-OFL.txt) [Caveat](fonts/Caveat-OFL.txt) and [Noto](fonts/Noto-OFL.txt) (`Words-*`)
+- [h265](https://github.com/gen2brain/h265), HEIC decoder, [MIT](third_party/h265-MIT.txt)
+- Holidays generated with [holidays](https://github.com/vacanza/holidays), [MIT](third_party/holidays-MIT.txt)
+- Names of months, days and countries from [Unicode CLDR](https://cldr.unicode.org), [Unicode License](third_party/Unicode-CLDR.txt)
 - Go standard library and `golang.org/x` packages, [BSD 3-Clause](third_party/Go-BSD-3-Clause.txt)
