@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestConvertLegacySettings(t *testing.T) {
@@ -16,7 +17,7 @@ func TestConvertLegacySettings(t *testing.T) {
 	want.Language, want.Theme, want.Output = "en", themeDark, "X"
 	c := &want.Calendar
 	c.MonthsBack, c.MonthsAhead, c.Mode, c.Scale, c.Positions = 2, 3, layoutCustom, 90, []position{{-1, 2, 1}}
-	c.SundayFirst, c.DayFrames, c.Shared, c.Styles = true, framesCircle, &monthStyle{1, 2, 3, 4}, map[int]monthStyle{-1: {5, 6, 7, 8}}
+	c.WeekStart, c.DayFrames, c.Shared, c.Styles = time.Sunday, framesCircle, &monthStyle{1, 2, 3, 4}, map[int]monthStyle{-1: {5, 6, 7, 8}}
 	if err != nil || !reflect.DeepEqual(u, want) {
 		t.Fatalf("got %+v, %v", u, err)
 	}

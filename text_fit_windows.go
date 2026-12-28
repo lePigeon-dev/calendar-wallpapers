@@ -9,6 +9,7 @@ var (
 
 	smallerFonts = map[uintptr][]uintptr{} // the same font in decreasing sizes
 	nameFonts    = map[string]uintptr{}    // by language
+	controlTexts = map[uintptr]string{}    // to avoid needless redrawing
 	labelFonts   = map[uintptr]*uintptr{}  // static controls and the font they use
 )
 
@@ -96,6 +97,10 @@ func addLabel(h, fnt uintptr) {
 // setControlText changes the text of a control. Static controls also get a
 // matching font size and reading direction.
 func setControlText(h uintptr, text string) {
+	if last, found := controlTexts[h]; found && last == text+language {
+		return
+	}
+	controlTexts[h] = text + language
 	if f := labelFonts[h]; f != nil {
 		style := user32.NewProc("GetWindowLongW")
 		ex, _, _ := style.Call(h, ^uintptr(19)) // GWL_EXSTYLE

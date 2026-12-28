@@ -26,23 +26,53 @@ import (
 // ---------- calendar on a photo ----------
 
 func drawMonths(t *image.RGBA, months []monthImage) {
+	areas := make([]area, len(months))
+	for i, g := range months {
+		areas[i] = area{g.r, g.look}
+	}
+	dark := darkTextStyles(t, areas)
 	for _, g := range months {
-		label := g.lightText
-		if needsDarkText(t, g.r, g.look) {
-			label = g.darkText
-		}
-		draw.Draw(t, g.r, g.background, image.Point{}, draw.Over)
-		draw.Draw(t, g.r, label, image.Point{}, draw.Over)
+		drawMonth(t, g, dark[g.look])
 	}
 }
 
-// needsDarkText reports whether the photo with the calendar background on top
-// is so bright that white digits would be hard to read.
-func needsDarkText(t *image.RGBA, r image.Rectangle, look monthStyle) bool {
+func drawMonth(t *image.RGBA, g monthImage, dark bool) {
+	text := g.lightText
+	if dark {
+		text = g.darkText
+	}
+	draw.Draw(t, g.r, g.background, image.Point{}, draw.Over)
+	draw.Draw(t, g.r, text, image.Point{}, draw.Over)
+}
+
+// area is the place of one month on a photo.
+type area struct {
+	r    image.Rectangle
+	look monthStyle
+}
+
+// darkTextStyles tells which backgrounds are so bright on this photo that white
+// digits would be hard to read. Months with the same background always get the
+// same automatic colors.
+func darkTextStyles(t *image.RGBA, areas []area) map[monthStyle]bool {
+	sum, n := map[monthStyle]float64{}, map[monthStyle]float64{}
+	for _, a := range areas {
+		sum[a.look] += brightness(t, a)
+		n[a.look]++
+	}
+	dark := map[monthStyle]bool{}
+	for look := range sum {
+		dark[look] = sum[look]/n[look] > 0.30
+	}
+	return dark
+}
+
+// brightness is the average luminance (0-1) of the photo under a calendar background.
+func brightness(t *image.RGBA, where area) float64 {
 	lin := func(v float64) float64 { return math.Pow(v/255, 2.2) }
+	r, look := where.r.Intersect(t.Bounds()), where.look
 	a := float64(look.Opacity) / 100
 	var sum, n float64
-	r = r.Intersect(t.Bounds())
 	step := max(1, r.Dx()/40)
 	for y := r.Min.Y; y < r.Max.Y; y += step {
 		for x := r.Min.X; x < r.Max.X; x += step {
@@ -52,7 +82,7 @@ func needsDarkText(t *image.RGBA, r image.Rectangle, look monthStyle) bool {
 			n++
 		}
 	}
-	return n > 0 && sum/n > 0.30
+	return sum / max(n, 1)
 }
 
 // frameMask writes the outline and the inside of a rounded box into masks.
@@ -121,9 +151,8 @@ func load(filePath string) (image.Image, error) {
 	return img, nil
 }
 
-// fitToScreen scales the photo exactly to the screen size. Similar proportions
-// are cropped at the edges. Very different ones, such as portrait photos, are
-// shown whole on a blurred background.
+// fitToScreen crops the photo to the screen. Very different proportions, such as
+// portrait photos, are shown whole on a blurred background.
 func fitToScreen(src image.Image, w, h int) *image.RGBA {
 	if p, ok := src.(p3Photo); ok {
 		dst := fitToScreen(p.Image, w, h)
@@ -194,8 +223,7 @@ func blur(a *image.RGBA, r int) *image.RGBA {
 
 const marker = "CalendarWallpapers"
 
-// Every wallpaper contains a marker that lets the program recognize its own
-// files. It is a tEXt chunk right after the PNG header.
+// Own files are recognized by a tEXt chunk right after the PNG header.
 const pngPrefix = 33 // signature (8) and IHDR chunk (25)
 
 var pngMarker = pngChunk("tEXt", append([]byte("Software\x00"), marker...))

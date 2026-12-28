@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"image/color"
 	"math"
 	"sort"
+	"time"
 )
 
-// Size of one month at scale 1 (1080p screen).
+// Sizes are for scale 1, a 1080p screen.
 const (
 	calMargin          = 20.0
 	calGap             = 12.0
@@ -45,19 +48,19 @@ type calendar struct {
 	Mode                    string
 	Scale                   int        // percent
 	Positions               []position // only for the custom layout
-	SundayFirst             bool       // the week starts on Sunday
-	DayFrames               string     // shape around the day numbers; empty = none
-	Font                    string     // key of fontFamilies; empty = default
-	TextScale               int        // percent
-	TextColor, SundayColor  *rgb       // nil = chosen automatically
-	OutlineMode             string     // outlineAuto, outlineCustom or outlineNone
-	OutlineColor            *rgb       // nil = black or white
-	OutlineStrength         int        // percent
-	Holidays                bool       // mark official holidays
-	Country                 string     // two-letter code; empty = automatic
-	HolidayColor            *rgb       // nil = red
-	Today                   string     // todayNone, todayBold or todayBackground
-	TodayColor              *rgb       // nil = automatic
+	WeekStart               time.Weekday
+	DayFrames               string // shape around the day numbers; empty = none
+	Font                    string // key of fontFamilies; empty = default
+	TextScale               int    // percent
+	TextColor, SundayColor  *rgb   // nil = chosen automatically
+	OutlineMode             string // outlineAuto, outlineCustom or outlineNone
+	OutlineColor            *rgb   // for outlineCustom
+	OutlineStrength         int    // percent
+	Holidays                bool   // mark official holidays
+	Country                 string // two-letter code; empty = automatic
+	HolidayColor            *rgb   // nil = red
+	Today                   string // todayNone, todayBold or todayBackground
+	TodayColor              *rgb   // nil = automatic
 	WeekNumbers             bool
 	Shared                  *monthStyle        // background of months without their own style
 	Styles                  map[int]monthStyle // background per month; 0 = current, -1 = previous and so on
@@ -76,10 +79,20 @@ func (k calendar) monthStyle(offset int) monthStyle {
 	if k.Shared != nil {
 		return *k.Shared
 	}
-	if offset == 0 {
-		return monthStyle{16, 20, 28, 80} // the current month stands out by default
+	return monthStyle{16, 20, 28, 75}
+}
+
+// UnmarshalJSON also reads settings of versions before 1.8.
+func (k *calendar) UnmarshalJSON(b []byte) error {
+	type plain calendar
+	var old struct{ SundayFirst bool }
+	if err := json.Unmarshal(b, (*plain)(k)); err != nil {
+		return err
 	}
-	return monthStyle{16, 20, 28, 67}
+	if _ = json.Unmarshal(b, &old); old.SundayFirst {
+		k.WeekStart = time.Sunday
+	}
+	return nil
 }
 
 func (k calendar) clone() calendar {
@@ -96,11 +109,16 @@ func (k calendar) clone() calendar {
 	return k
 }
 
-func (k *calendar) setStyle(offset int, s monthStyle) {
+// setStyle changes the background of one month, or of all of them.
+func (k *calendar) setStyle(offset int, all bool, s monthStyle) {
+	s.Opacity = min(max(s.Opacity, 0), 100)
+	if all {
+		k.Shared, k.Styles = &s, nil
+		return
+	}
 	if k.Styles == nil {
 		k.Styles = map[int]monthStyle{}
 	}
-	s.Opacity = min(max(s.Opacity, 0), 100)
 	k.Styles[offset] = s
 }
 
@@ -112,7 +130,7 @@ type rgb struct{ R, G, B uint8 }
 type position struct{ Offset, Column, Row int }
 
 func defaultCalendar() calendar {
-	return calendar{MonthsBack: 1, MonthsAhead: 1, Mode: layoutStacked, Scale: defaultScale, Font: defaultFont, TextScale: 100, OutlineStrength: 50, Holidays: true}
+	return calendar{MonthsBack: 1, MonthsAhead: 1, Mode: layoutStacked, WeekStart: time.Monday, Scale: defaultScale, Font: defaultFont, TextScale: 100, OutlineStrength: 50, Holidays: true}
 }
 
 func (k calendar) normalized() calendar {
@@ -132,6 +150,13 @@ func (k calendar) normalized() calendar {
 	k.OutlineStrength = min(max(k.OutlineStrength, 10), 100)
 	if k.OutlineMode != outlineCustom && k.OutlineMode != outlineNone {
 		k.OutlineMode = outlineAuto
+	}
+	if k.OutlineMode == outlineCustom && k.OutlineColor == nil {
+		c := contrasting(k.TextColor.or(color.NRGBA{255, 255, 255, 255}))
+		k.OutlineColor = &rgb{c.R, c.G, c.B}
+	}
+	if k.WeekStart < time.Sunday || k.WeekStart > time.Saturday {
+		k.WeekStart = time.Monday
 	}
 	if k.Today != todayBold && k.Today != todayBackground {
 		k.Today = todayNone
@@ -220,7 +245,7 @@ func (k calendar) arrange(w, h int) []position {
 }
 
 // move puts a month in the given cell, swapping places if it is taken.
-func (k calendar) move(offset, columnOf, rowHeight, w, h int) calendar {
+func (k calendar) move(offset, col, row, w, h int) calendar {
 	pos := k.arrange(w, h)
 	var oldPos position
 	for _, p := range pos {
@@ -230,8 +255,8 @@ func (k calendar) move(offset, columnOf, rowHeight, w, h int) calendar {
 	}
 	for i := range pos {
 		if pos[i].Offset == offset {
-			pos[i].Column, pos[i].Row = columnOf, rowHeight
-		} else if pos[i].Column == columnOf && pos[i].Row == rowHeight {
+			pos[i].Column, pos[i].Row = col, row
+		} else if pos[i].Column == col && pos[i].Row == row {
 			pos[i].Column, pos[i].Row = oldPos.Column, oldPos.Row
 		}
 	}

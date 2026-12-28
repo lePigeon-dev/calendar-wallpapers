@@ -32,8 +32,7 @@ type displayDevice struct { // DISPLAY_DEVICEW
 	RegKey [128]uint16
 }
 
-// connectedMonitors lists the monitors in use with their resolutions in physical
-// pixels, regardless of 125%, 150% or other scaling. The main one is first.
+// connectedMonitors lists the monitors in physical pixels, the main one first.
 func connectedMonitors() (list []monitor) {
 	devices := user32.NewProc("EnumDisplayDevicesW")
 	for i := 0; i < 64; i++ {
@@ -105,8 +104,8 @@ func screenSize() (int, int) {
 
 // ---------- a different wallpaper on each monitor ----------
 
-// The Windows slideshow has one folder for all monitors, so when resolutions
-// differ and the user wants separate wallpapers, the program changes them itself.
+// The Windows slideshow has one folder for all monitors, so the program changes
+// separate wallpapers itself.
 
 var slides struct {
 	mu      sync.Mutex
@@ -241,4 +240,38 @@ func monitorText() string {
 		l = append(l, fmt.Sprintf("%d×%d", m.w, m.h))
 	}
 	return strings.Join(l, ", ")
+}
+
+var slideIntervals = []int{1, 10, 30, 60, 360, 1440}
+
+// slidesMarker exists while this program changes wallpapers instead of the
+// Windows slideshow.
+func slidesMarker() string { return filepath.Join(paths.programDir, "monitors.txt") }
+
+func togglePerMonitor() {
+	settings.PerMonitor = !settings.PerMonitor
+	saveSettings()
+	refreshWindow()
+	if settings.PerMonitor {
+		if len(currentSizes()) > 1 {
+			status(tr("Kliknij „Utwórz tapety”, żeby przygotować tapety dla wszystkich monitorów.", "Click “Create wallpapers” to prepare wallpapers for all monitors."))
+		}
+		return
+	}
+	slides.mu.Lock()
+	wasActive := slides.active
+	slides.active, slides.shown = false, nil
+	slides.mu.Unlock()
+	_ = os.Remove(slidesMarker())
+	if release, ok := lock(0); ok { // free the disk space right away
+		for _, s := range paths.extraOutputs() {
+			s.remove()
+		}
+		release()
+	}
+	refreshCounter()
+	if wasActive {
+		showMessage(tr("Zdjęcia znowu będzie zmieniać pokaz slajdów Windows. Trzeba go teraz włączyć.", "The Windows slideshow will change the photos again. It has to be turned on now."), windows.MB_ICONINFORMATION)
+		openHelp(false)
+	}
 }

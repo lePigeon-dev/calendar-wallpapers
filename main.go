@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const renderVersion = "6" // increase after changing the rendering, so that all copies are made again
+const renderVersion = "7" // increase after changing the rendering, so that all copies are made again
 
 var photoExts = map[string]bool{".jpg": true, ".jpeg": true, ".jfif": true, ".png": true,
 	".bmp": true, ".gif": true, ".webp": true, ".tif": true, ".tiff": true, ".heic": true, ".heif": true, ".hif": true}
@@ -170,8 +170,7 @@ func firstPhoto(u userSettings, skipDir string) (res string) {
 				return nil
 			}
 			if d.IsDir() {
-				// also "ReadyWallpapers 2560x1440" and similar
-				if own := strings.ToLower(filepath.Clean(skipDir)); strings.ToLower(filepath.Clean(p)) == own || strings.HasPrefix(strings.ToLower(filepath.Clean(p)), own+" ") {
+				if isOutput(p, skipDir) {
 					return filepath.SkipDir
 				}
 				return nil

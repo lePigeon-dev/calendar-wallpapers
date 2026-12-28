@@ -66,15 +66,12 @@ func closePopup(h uintptr) {
 
 func closePopups() {
 	closePopup(helpWindow)
-	closePopup(textWindow)
 	closePopup(languageWindow)
-	closePopup(daysWindow)
-	closePopup(moreWindow)
 }
 
 // popupOf returns the popup that h belongs to, or 0.
 func popupOf(h uintptr) uintptr {
-	for _, p := range []uintptr{helpWindow, textWindow, languageWindow, daysWindow, moreWindow} {
+	for _, p := range []uintptr{helpWindow, languageWindow} {
 		if p == 0 {
 			continue
 		}
@@ -86,11 +83,10 @@ func popupOf(h uintptr) uintptr {
 }
 
 func registerPopups(inst, cursor, icon uintptr) {
-	for class, proc := range map[string]func(h, m, w, l uintptr) uintptr{helpClass: helpProc, textClass: textProc, languageClass: languageProc, daysClass: daysProc, moreClass: moreProc} {
+	for class, proc := range map[string]func(h, m, w, l uintptr) uintptr{helpClass: helpProc, languageClass: languageProc} {
 		n, _ := windows.UTF16PtrFromString(class)
 		wc := wndClass{WndProc: syscall.NewCallback(proc), Instance: inst, Cursor: cursor, Icon: icon, IconSm: icon, ClassName: n}
 		wc.Size = uint32(unsafe.Sizeof(wc))
 		user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc)))
 	}
-	registerClass(sampleClass, sampleProc, inst, cursor)
 }

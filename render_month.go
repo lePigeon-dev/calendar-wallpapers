@@ -125,7 +125,7 @@ func (t *textFace) measure(s string) float64 {
 
 // draw centers the text at cx, cy. Every text starts on a whole pixel, and with
 // wholePixels every character does, otherwise the edges are blurred.
-func (t *textFace) draw(canvas *image.RGBA, s string, cx, cy float64, c color.Color, wholePixels bool) {
+func (t *textFace) draw(canvas draw.Image, s string, cx, cy float64, c color.Color, wholePixels bool) {
 	x := math.Round(cx-t.measure(s)/2) * 64
 	d := font.Drawer{Dst: canvas, Src: image.NewUniform(c), Dot: fixed.Point26_6{X: fixed.Int26_6(x), Y: fixed.Int26_6(math.Round(cy+t.half) * 64)}}
 	prev := rune(-1)
@@ -216,7 +216,7 @@ func newMonthFaces(k calendar, m calMetrics, s float64) (*monthFaces, error) {
 	return &f, nil
 }
 
-type textColors struct{ normal, header, sunday, holiday color.NRGBA }
+type textColors struct{ normal, header, week, sunday, holiday color.NRGBA }
 
 func (c *rgb) or(auto color.NRGBA) color.NRGBA {
 	if c == nil {
@@ -225,42 +225,46 @@ func (c *rgb) or(auto color.NRGBA) color.NRGBA {
 	return color.NRGBA{c.R, c.G, c.B, 255}
 }
 
-// textColors returns the user's colors, or colors that are readable on a dark
-// (light text) or bright (dark text) background.
+// textColors returns the user's colors. Only the automatic ones depend on whether
+// the background needs dark text.
 func (k calendar) textColors(darkText bool) textColors {
-	normal, header, red := color.NRGBA{255, 255, 255, 255}, color.NRGBA{215, 220, 227, 255}, color.NRGBA{255, 168, 162, 255}
+	c := textColors{color.NRGBA{255, 255, 255, 255}, color.NRGBA{215, 220, 227, 255}, color.NRGBA{215, 220, 227, 170}, color.NRGBA{}, color.NRGBA{}}
 	if darkText {
-		normal, header, red = color.NRGBA{18, 22, 30, 255}, color.NRGBA{50, 56, 66, 255}, color.NRGBA{170, 16, 20, 255}
+		c.normal, c.header, c.week = color.NRGBA{18, 22, 30, 255}, color.NRGBA{50, 56, 66, 255}, color.NRGBA{50, 56, 66, 170}
 	}
-	if t := k.TextColor; t != nil {
-		normal, header = color.NRGBA{t.R, t.G, t.B, 255}, color.NRGBA{t.R, t.G, t.B, 220}
+	if k.TextColor != nil {
+		c.normal = k.TextColor.or(c.normal)
+		c.header, c.week = c.normal, c.normal
 	}
-	return textColors{normal, header, k.SundayColor.or(red), k.HolidayColor.or(red)}
+	// The automatic red is as dark or bright as the rest of the text.
+	red := color.NRGBA{255, 168, 162, 255}
+	if luma(c.normal) < 128 {
+		red = color.NRGBA{170, 16, 20, 255}
+	}
+	c.sunday, c.holiday = k.SundayColor.or(red), k.HolidayColor.or(red)
+	return c
 }
 
 // luma is the apparent brightness, 0-255.
 func luma(c color.NRGBA) int { return (299*int(c.R) + 587*int(c.G) + 114*int(c.B)) / 1000 }
 
 // contrasting returns black or white, whichever stands out from c.
-func contrasting(c color.NRGBA, alpha uint8) color.NRGBA {
+func contrasting(c color.NRGBA) color.NRGBA {
 	if luma(c) > 128 {
-		return color.NRGBA{0, 0, 0, alpha}
+		return color.NRGBA{0, 0, 0, 255}
 	}
-	return color.NRGBA{255, 255, 255, alpha}
+	return color.NRGBA{255, 255, 255, 255}
 }
 
-// outline returns the color and width of the outline of a text, if it has one.
+// outline returns the color and width of the outline of a text; width 0 = none.
 func (k calendar) outline(text color.NRGBA, look monthStyle, dark bool) (color.NRGBA, float64) {
 	switch k.OutlineMode {
 	case outlineNone:
 		return color.NRGBA{}, 0
 	case outlineCustom:
-		c := k.OutlineColor.or(contrasting(text, 255))
-		c.A = uint8(90 + 165*k.OutlineStrength/100)
-		return c, 0.7 + 1.6*float64(k.OutlineStrength)/100
+		return k.OutlineColor.or(color.NRGBA{}), 0.5 + 2*float64(k.OutlineStrength)/100
 	}
-	// Automatic: on a faint background, and when the user's color would be
-	// hard to read.
+	// Automatic: on a faint background and for custom colors that are hard to read.
 	alpha := 0
 	if look.Opacity < 50 {
 		alpha = 110 - look.Opacity
@@ -271,23 +275,90 @@ func (k calendar) outline(text color.NRGBA, look monthStyle, dark bool) (color.N
 	if alpha == 0 {
 		return color.NRGBA{}, 0
 	}
-	return contrasting(text, uint8(alpha)), 1.1
+	c := contrasting(text)
+	c.A = uint8(alpha)
+	return c, 1.1
 }
 
-// weekNumber returns the ISO number for weeks starting on Monday, and the number
-// used in the USA for weeks starting on Sunday. d is the first day of the week.
-func weekNumber(d time.Time, sundayFirst bool) int {
-	if !sundayFirst {
+// weekNumber returns the ISO number for weeks starting on Monday. Otherwise week 1
+// is the one with January 1, as in the USA. d is the first day of the week.
+func weekNumber(d time.Time) int {
+	if d.Weekday() == time.Monday {
 		_, w := d.ISOWeek()
 		return w
 	}
 	last := d.AddDate(0, 0, 6)
 	newYear := time.Date(last.Year(), 1, 1, 12, 0, 0, 0, time.UTC)
-	return (last.YearDay()-1+int(newYear.Weekday()))/7 + 1
+	return (last.YearDay()-1+int(newYear.Weekday()-d.Weekday()+7)%7)/7 + 1
+}
+
+// textItem is one text of a month, centered at x, y.
+type textItem struct {
+	face  *textFace
+	text  string
+	x, y  float64
+	color color.NRGBA
+	whole bool // see textFace.draw
+}
+
+// drawOutlines draws the outlines of all texts, so that they never cover a text.
+func drawOutlines(canvas *image.RGBA, items []textItem, s float64, outline func(text color.NRGBA) (color.NRGBA, float64)) {
+	type kind struct {
+		c     color.NRGBA
+		width float64
+	}
+	masks := map[kind]*image.Alpha{}
+	for _, t := range items {
+		c, width := outline(t.color)
+		if width == 0 {
+			continue
+		}
+		k := kind{c, math.Max(1, width*s)}
+		if masks[k] == nil {
+			masks[k] = image.NewAlpha(canvas.Rect)
+		}
+		t.face.draw(masks[k], t.text, t.x, t.y, color.Opaque, t.whole)
+	}
+	for k, mask := range masks {
+		draw.DrawMask(canvas, canvas.Rect, image.NewUniform(k.c), image.Point{}, grow(mask, k.width), image.Point{}, draw.Over)
+	}
+}
+
+// grow makes the shapes in a mask wider by r pixels on every side.
+func grow(m *image.Alpha, r float64) *image.Alpha {
+	type pixel struct {
+		x, y   int
+		weight float64
+	}
+	var brush []pixel
+	n := int(math.Ceil(r))
+	for y := -n; y <= n; y++ {
+		for x := -n; x <= n; x++ {
+			if w := math.Min(r+1-math.Hypot(float64(x), float64(y)), 1); w > 0 {
+				brush = append(brush, pixel{x, y, w})
+			}
+		}
+	}
+	res := image.NewAlpha(m.Rect)
+	for y := m.Rect.Min.Y; y < m.Rect.Max.Y; y++ {
+		for x := m.Rect.Min.X; x < m.Rect.Max.X; x++ {
+			v := m.Pix[m.PixOffset(x, y)]
+			if v == 0 {
+				continue
+			}
+			for _, b := range brush {
+				if (image.Point{X: x + b.x, Y: y + b.y}).In(res.Rect) {
+					i := res.PixOffset(x+b.x, y+b.y)
+					res.Pix[i] = max(res.Pix[i], uint8(float64(v)*b.weight))
+				}
+			}
+		}
+	}
+	return res
 }
 
 // newMonthPainter prepares fonts and returns a function that draws one month
-// at the given scale. today is highlighted if the user wants it.
+// at the given scale.
 func newMonthPainter(k calendar, s float64, today time.Time) (func(first time.Time, look monthStyle) monthImage, error) {
 	k = k.normalized()
 	m := k.metrics()
@@ -297,23 +368,15 @@ func newMonthPainter(k calendar, s float64, today time.Time) (func(first time.Ti
 	}
 	country := k.country()
 	px := func(v float64) int { return int(math.Round(v * s)) }
-	columnOf := func(d time.Weekday) int { // column of the given weekday, counted from the start of the week
-		if k.SundayFirst {
-			return int(d)
-		}
-		return (int(d) + 6) % 7
-	}
-	columnX := func(col int) float64 { // horizontal center in pixels
-		x := sidePad + m.weekWidth + (float64(col)+0.5)*m.colWidth
+	columnOf := func(d time.Weekday) int { return int(d-k.WeekStart+7) % 7 }
+	mirror := func(x float64) float64 {
 		if rightToLeft() {
-			x = m.width - x
+			return (m.width - x) * s
 		}
 		return x * s
 	}
-	weekX := (sidePad + m.weekWidth/2 - 3) * s
-	if rightToLeft() {
-		weekX = m.width*s - weekX
-	}
+	columnX := func(col int) float64 { return mirror(sidePad + m.weekWidth + (float64(col)+0.5)*m.colWidth) }
+	weekX := mirror(sidePad + m.weekWidth/2 - 3)
 
 	return func(first time.Time, look monthStyle) monthImage {
 		b := image.Rect(0, 0, px(m.width), px(m.height))
@@ -327,6 +390,7 @@ func newMonthPainter(k calendar, s float64, today time.Time) (func(first time.Ti
 			todayDay = today.Day()
 		}
 		rowY := func(row int) float64 { return (m.firstRowY + float64(row)*m.rowHeight) * s }
+		dayAt := func(d int) (x, y float64) { return columnX((start + d - 1) % 7), rowY((start + d - 1) / 7) }
 
 		for _, dark := range []bool{false, true} {
 			canvas, c := g.lightText, k.textColors(dark)
@@ -343,89 +407,67 @@ func newMonthPainter(k calendar, s float64, today time.Time) (func(first time.Ti
 				}
 				return c.normal
 			}
-
-			drawDayFrames(canvas, k.DayFrames, m, s, days, func(d int) (float64, float64) {
-				return columnX((start + d - 1) % 7), rowY((start + d - 1) / 7)
-			}, dayColor)
-
-			// text draws one text, or only its outline
-			text := func(f *textFace, t string, x, y float64, col color.NRGBA, whole, outline bool) {
-				if !outline {
-					f.draw(canvas, t, x, y, col, whole)
-					return
-				}
-				o, w := k.outline(col, look, dark)
-				if w == 0 {
-					return
-				}
-				w = math.Max(1, math.Round(w*s))
-				offsets := [][2]float64{{w, 0}, {-w, 0}, {0, w}, {0, -w}}
-				if k.OutlineMode == outlineCustom {
-					q := math.Round(w * 0.7)
-					offsets = append(offsets, [][2]float64{{q, q}, {-q, q}, {q, -q}, {-q, -q}}...)
-				}
-				for _, p := range offsets {
-					f.draw(canvas, t, x+p[0], y+p[1], o, whole)
-				}
+			frameColor := dayColor
+			if k.DayFrames == framesGrid {
+				frameColor = func(int) color.NRGBA { return c.normal }
 			}
-			all := func(outline bool) {
-				text(faces.title, titleGlyphs(first), m.width*s/2, m.titleY*s, c.normal, false, outline)
-				for d := time.Sunday; d <= time.Saturday; d++ {
-					col := c.header
-					if d == time.Sunday {
-						col = c.sunday
-					}
-					text(faces.weekday, dayGlyphs(d), columnX(columnOf(d)), m.weekdayY*s, col, false, outline)
-				}
-				for d := 1; d <= days; d++ {
-					if d != todayDay {
-						text(faces.number, strconv.Itoa(d), columnX((start+d-1)%7), rowY((start+d-1)/7), dayColor(d), true, outline)
-					}
-				}
-				if k.WeekNumbers {
-					col := c.header
-					col.A = 170
-					for row := 0; row <= (start+days-1)/7; row++ {
-						text(faces.weekday, strconv.Itoa(weekNumber(first.AddDate(0, 0, row*7-start), k.SundayFirst)), weekX, rowY(row), col, true, outline)
-					}
-				}
-			}
-			all(true)
-			all(false)
+			drawDayFrames(canvas, k.DayFrames, m, s, days, dayAt, frameColor)
 
-			if todayDay > 0 {
-				x, y := columnX((start+todayDay-1)%7), rowY((start+todayDay-1)/7)
-				if k.Today == todayBackground {
-					fill := k.TodayColor.or(c.normal)
-					size := px(m.shape)
-					r := image.Rect(0, 0, size, size).Add(image.Pt(int(math.Round(x-float64(size)/2)), int(math.Round(y-float64(size)/2))))
-					radius := 6 * s
-					switch k.DayFrames {
-					case framesSquare:
-						radius = 0
-					case framesCircle:
-						radius = float64(size) / 2
-					case framesGrid:
-						radius = 0
-						r = gridCell(x, y, m, s)
-					}
-					blendRoundRect(canvas, r, radius, fill)
-					faces.bold.draw(canvas, strconv.Itoa(todayDay), x, y, contrasting(fill, 255), true)
-				} else {
-					col := k.TodayColor.or(dayColor(todayDay))
-					text(faces.bold, strconv.Itoa(todayDay), x, y, col, true, true)
-					text(faces.bold, strconv.Itoa(todayDay), x, y, col, true, false)
+			items := []textItem{{faces.title, titleGlyphs(first), m.width * s / 2, m.titleY * s, c.normal, false}}
+			for d := time.Sunday; d <= time.Saturday; d++ {
+				col := c.header
+				if d == time.Sunday {
+					col = c.sunday
 				}
+				items = append(items, textItem{faces.weekday, dayGlyphs(d), columnX(columnOf(d)), m.weekdayY * s, col, false})
+			}
+			for row := 0; k.WeekNumbers && row <= (start+days-1)/7; row++ {
+				n := weekNumber(first.AddDate(0, 0, row*7-start))
+				items = append(items, textItem{faces.weekday, strconv.Itoa(n), weekX, rowY(row), c.week, true})
+			}
+			for d := 1; d <= days; d++ {
+				x, y := dayAt(d)
+				t := textItem{faces.number, strconv.Itoa(d), x, y, dayColor(d), true}
+				if d == todayDay {
+					if k.Today == todayBackground {
+						continue
+					}
+					t.face, t.color = faces.bold, k.TodayColor.or(t.color)
+				}
+				items = append(items, t)
+			}
+			drawOutlines(canvas, items, s, func(text color.NRGBA) (color.NRGBA, float64) { return k.outline(text, look, dark) })
+			if todayDay > 0 && k.Today == todayBackground {
+				x, y := dayAt(todayDay)
+				fill := k.TodayColor.or(c.normal)
+				r, radius := dayShape(k.DayFrames, x, y, m, s)
+				blendRoundRect(canvas, r, radius, fill)
+				items = append(items, textItem{faces.bold, strconv.Itoa(todayDay), x, y, contrasting(fill), true})
+			}
+			for _, t := range items {
+				t.face.draw(canvas, t.text, t.x, t.y, t.color, t.whole)
 			}
 		}
 		return g
 	}, nil
 }
 
-func gridCell(x, y float64, m calMetrics, s float64) image.Rectangle {
+// dayShape returns the frame around a day: a box and the radius of its corners.
+func dayShape(frames string, x, y float64, m calMetrics, s float64) (image.Rectangle, float64) {
 	round := func(v float64) int { return int(math.Round(v)) }
-	line := max(1, round(s))
-	return image.Rect(round(x-m.colWidth*s/2), round(y-m.rowHeight*s/2), round(x+m.colWidth*s/2)+line, round(y+m.rowHeight*s/2)+line)
+	if frames == framesGrid { // neighboring cells share their lines
+		line := max(1, round(s))
+		return image.Rect(round(x-m.colWidth*s/2), round(y-m.rowHeight*s/2), round(x+m.colWidth*s/2)+line, round(y+m.rowHeight*s/2)+line), 0
+	}
+	size := round(m.shape * s)
+	r := image.Rect(0, 0, size, size).Add(image.Pt(round(x-float64(size)/2), round(y-float64(size)/2)))
+	switch frames {
+	case framesSquare:
+		return r, 0
+	case framesCircle:
+		return r, float64(size) / 2
+	}
+	return r, 0.28 * m.shape * s
 }
 
 // drawDayFrames draws pixel-aligned frames around the day numbers.
@@ -435,40 +477,17 @@ func drawDayFrames(canvas *image.RGBA, frames string, m calMetrics, s float64, d
 	}
 	type masks struct{ line, inside *image.Alpha }
 	byColor := map[color.NRGBA]masks{}
-	var order []color.NRGBA
 	thickness := max(1, int(math.Round(s)))
 	for d := 1; d <= days; d++ {
 		c := dayColor(d)
-		if frames == framesGrid {
-			c = dayColor(1)
-			for i := 1; i <= 7; i++ { // the usual color, not the red one
-				if n := dayColor(i); luma(n) != luma(c) && (luma(n) > luma(c)) == (luma(c) > 128) {
-					c = n
-				}
-			}
-		}
-		k, found := byColor[c]
-		if !found {
-			k = masks{image.NewAlpha(canvas.Rect), image.NewAlpha(canvas.Rect)}
-			byColor[c] = k
-			order = append(order, c)
+		if _, found := byColor[c]; !found {
+			byColor[c] = masks{image.NewAlpha(canvas.Rect), image.NewAlpha(canvas.Rect)}
 		}
 		x, y := center(d)
-		r, radius := gridCell(x, y, m, s), 0.0
-		if frames != framesGrid {
-			b := int(math.Round(m.shape * s))
-			r = image.Rect(0, 0, b, b).Add(image.Pt(int(math.Round(x-float64(b)/2)), int(math.Round(y-float64(b)/2))))
-			switch frames {
-			case framesRounded:
-				radius = 0.28 * m.shape * s
-			case framesCircle:
-				radius = float64(b) / 2
-			}
-		}
-		frameMask(k.line, k.inside, r, radius, thickness)
+		r, radius := dayShape(frames, x, y, m, s)
+		frameMask(byColor[c].line, byColor[c].inside, r, radius, thickness)
 	}
-	for _, c := range order {
-		k := byColor[c]
+	for c, k := range byColor {
 		c.A = 26
 		draw.DrawMask(canvas, canvas.Rect, image.NewUniform(c), image.Point{}, k.inside, image.Point{}, draw.Over)
 		c.A = 135

@@ -2,13 +2,13 @@
 
 A small Windows program that draws a calendar on copies of your photos, so you can use them as a desktop slideshow. When the month changes, the wallpapers are refreshed automatically. Your original photos are never modified.
 
-![Main window, light theme](docs/app-light.png)
+![Layout page, light theme](docs/app-light.png)
 
-![Main window, dark theme](docs/app-dark.png)
+![Layout page, dark theme](docs/app-dark.png)
 
 ![Holidays, today and week numbers](docs/holidays-and-today.png)
 
-![Font and color settings](docs/font-and-colors.png)
+![Text settings](docs/text.png)
 
 | Default look | Your own colors, side by side |
 | --- | --- |
@@ -17,15 +17,15 @@ A small Windows program that draws a calendar on copies of your photos, so you c
 ## Features
 
 - Any number of months back and ahead, stacked, side by side, or dragged anywhere on a grid
-- Size from 50% to 200%, week starting on Monday or Sunday
+- Size from 50% to 200%, week starting on any day
 - Month names, weekdays and digits in 19 languages, the same as the window
 - Official holidays of 246 countries until 2040, with a searchable country list and your own color
 - Today in bold or on a colored background, optional week numbers
 - Five fonts, text size from 50% to 200%, custom colors for text and Sundays
 - Text outline: automatic, or with your own color and strength
 - Optional frames around the day numbers: squares, rounded, circles or a grid
-- Separate background color and transparency for every month
-- Automatic text colors that turn light or dark depending on the photo behind them
+- Background color and transparency, for all months or for a selected one
+- Automatic text colors that turn light or dark depending on the photo, the same in all months; custom colors are used exactly as chosen
 - Several photo folders at once, including subfolders
 - Checks for new photos and month changes at startup and every chosen number of minutes
 - Removes its own outdated copies
@@ -41,23 +41,23 @@ Supported photos: JPG, PNG, BMP, GIF, WebP, TIFF and HEIC (iPhone).
 
 1. Download the `.exe` from the **Releases** page and run it. The file is not signed, so Windows may show a warning: choose **More info**, then **Run anyway**.
 2. Click **Add folder** and choose a folder with photos.
-3. Set the calendar look and click **Create wallpapers**.
+3. Set the calendar look on the next pages and click **Create wallpapers**.
 4. Click **Set up slideshow**. In Windows settings choose **Slideshow**, pick the folder shown by the program, and set the fit to **Fill**. The steps stay on screen while you do it.
 
 You only do this once.
 
 ## Good to know
 
-- Each photo is scaled to your main screen before the calendar is drawn, so the digits stay sharp. If your monitors have different resolutions, turn on **More settings › Separate wallpapers for each resolution**. Windows has one slideshow folder for all monitors, so the program then changes the photos itself and must stay running. Extra copies are made only for resolutions that differ. They are deleted when you turn the option off, or 30 days after a monitor was last connected.
+- Each photo is scaled to your main screen before the calendar is drawn, so the digits stay sharp. If your monitors have different resolutions, turn on **Monitors › Separate wallpapers for each resolution**. Windows has one slideshow folder for all monitors, so the program then changes the photos itself and must stay running. Extra copies are made only for resolutions that differ. They are deleted when you turn the option off, or 30 days after a monitor was last connected.
 - Wallpapers are saved as PNG, because Windows compresses JPEG wallpapers again. Expect about 1 to 4 MB per photo at 1920×1080.
 - With today highlighted, all wallpapers are created again once a day.
-- Week numbers follow ISO 8601 when the week starts on Monday, and the US system when it starts on Sunday.
+- Week numbers follow ISO 8601 when the week starts on Monday, and otherwise the US system, where week 1 is the one with January 1.
 - The holiday country follows the region set in Windows if the chosen language is used there. Holidays are calculated in advance: those that depend on the moon or on government decisions may move by a day or more, and regional ones are not included.
 - After a month change, the wallpaper on screen may show the old calendar until the next slide.
 
 ### Network connections
 
-The program connects only to GitHub, to check once a day for a new version and to download it if you agree. Nothing about you or your photos is sent. A downloaded version is started only if its SHA-256 checksum matches the one published by GitHub. You can turn the check off in **More settings**.
+The program connects only to GitHub, to check once a day for a new version and to download it if you agree. Nothing about you or your photos is sent. A downloaded version is started only if its SHA-256 checksum matches the one published by GitHub. You can turn the check off on the **Program** page.
 
 ### What the program changes in Windows
 
@@ -104,7 +104,9 @@ To publish a release, push a tag such as `v1.8.0`. GitHub Actions builds the pro
 | `update.go`, `update_windows.go` | new versions |
 | `layout.go` | calendar layout and styles |
 | `language.go`, `translations/` | languages of the window |
-| `window_windows.go`, `controls_windows.go`, `preview_windows.go`, `popup_windows.go`, `text_windows.go`, `days_windows.go`, `more_windows.go`, `help_windows.go` | windows, controls and preview |
+| `window_windows.go`, `pages_windows.go`, `builder_windows.go` | main window, contents of its pages, creating controls |
+| `controls_windows.go`, `preview_windows.go`, `countries_windows.go`, `text_fit_windows.go` | custom controls, preview, country list, fitting texts |
+| `popup_windows.go`, `language_windows.go`, `help_windows.go` | small windows: first language choice, slideshow instructions |
 | `tools/` | Python scripts that generated `data/` and the reduced fonts; not needed for building |
 | `tray_windows.go`, `system_windows.go` | tray icon, startup, Task Scheduler |
 | `legacy.go`, `legacy_windows.go` | moving settings from versions 1–4, which had a Polish name |

@@ -31,116 +31,25 @@ var (
 
 const authorURL = "https://github.com/lepigeon-dev"
 
-// Size of the window's client area at 100% scaling.
-const clientWidth, clientHeight = 1080, 542
-
 const (
 	idFolderList = 100 + iota
-	idAddFolder
-	idRemoveFolder
-	idAuto
-	idEveryMinutes
-	idStartupOnly
 	idMinutes
-	idCleanUp
-	idTrayIcon
-	idBackMinus
-	idBackValue
-	idBackPlus
-	idAheadMinus
-	idAheadValue
-	idAheadPlus
-	idStacked
-	idSideBySide
-	idMonday
-	idSunday
-	idScale
-	idFrames0 // none, followed by the shapes from frameShapes
-	idFrames1
-	idFrames2
-	idFrames3
-	idFrames4
-	idScaleLabel
 	idPreview
+	idSample
 	idHint
-	idStyleTitle
-	idStyleNote
-	idColor
 	idTransparencyValue
-	idTransparency
-	idApplyToAll
-	idResetStyles
+	idCountrySearch
+	idCountryList
 	idLanguage
-	idThemeSystem
-	idThemeLight
-	idThemeDark
+	idUpdateLink
 	idCounter
 	idStatus
 	idProgress
-	idRemoveUnneeded
-	idOpenOutput
-	idSlideshow
 	idCreate
-	idAuthor
 	idHelpGo
 	idHelpOK
-	idTextOpen
-	idDaysOpen
-	idMoreOpen
-	idUpdateLink
-	idTextFont // followed by the other fonts from fontOrder
-	idTextFont1
-	idTextFont2
-	idTextFont3
-	idTextFont4
-	idTextScale
-	idTextScaleLabel
-	idTextAuto
-	idTextCustom
-	idTextColor
-	idSundayAuto
-	idSundayCustom
-	idSundayColor
-	idOutlineAuto
-	idOutlineCustom
-	idOutlineNone
-	idOutlineLabel
-	idOutlineStrength
-	idOutlineColor
-	idTextSample
-	idTextReset
-	idTextDone
-	idHolidays // the window with days
-	idHolidayAuto
-	idHolidayCustom
-	idHolidayColor
-	idTodayNone
-	idTodayBold
-	idTodayBackground
-	idTodayAuto
-	idTodayCustom
-	idTodayColor
-	idWeekNumbers
-	idCountryNow
-	idCountrySearch
-	idCountryList
-	idDaysSample
-	idDaysDone
-	idPerMonitor // the window with more settings
-	idMonitorInfo
-	idSlide0
-	idSlide1
-	idSlide2
-	idSlide3
-	idSlide4
-	idSlide5
-	idCheckUpdates
-	idAutoUpdate
-	idUpdateStatus
-	idUpdateNow
-	idMoreDone
-	idFirstLanguage                        // one for each language
-	idFirstLabel    = idFirstLanguage + 50 // static labels are numbered from here
+	idFirstLanguage                         // one for each language
+	idFirstAutomatic = idFirstLanguage + 50 // other controls are numbered from here
 )
 
 const (
@@ -252,18 +161,16 @@ func switchLanguage(j string) {
 	setLanguage(j)
 	saveSettings()
 	createFonts()
-	for _, id := range []int{idMinutes, idTransparencyValue} {
+	for _, id := range []int{idMinutes, idTransparencyValue, idCountrySearch} {
 		sendMsg.Call(controls[id], 0x0030, fontRegular, 1) // WM_SETFONT
 	}
-	for id, f := range labels {
-		setLabel(id, f())
-		invalidate(id)
-	}
-	invalidate(idFolderList)
+	update.status = ""
 	lastCount = [2]int64{-1, -1}
 	refreshCounter()
-	status("")
-	onLayoutChanged()
+	setControlText(controls[idCountrySearch], "") // also fills the list
+	searchCountry()
+	changed()
+	repaintWindow()
 	if trayIconVisible { // refresh the tooltip
 		notify.Call(1, uintptr(unsafe.Pointer(trayIconData()))) // NIM_MODIFY
 	}
@@ -281,8 +188,7 @@ var lastDay string // when wallpapers were last checked because of a new day
 
 var lastCount = [2]int64{-1, -1}
 
-// refreshCounter counts the ready wallpapers. It also runs every 2 seconds,
-// because the scheduled task and the user can change the folder too.
+// refreshCounter also runs every 2 seconds, because the folder can change at any time.
 func refreshCounter() {
 	n, b := int64(0), int64(0)
 	folders := []outputSet{{dir: paths.output}}
@@ -357,17 +263,10 @@ func addFolder(f string) {
 
 func setBusy(on bool) {
 	busy = on
-	for _, id := range []int{idAddFolder, idRemoveFolder, idCleanUp, idAuto, idEveryMinutes, idStartupOnly, idMinutes, idCreate, idRemoveUnneeded,
-		idBackMinus, idBackPlus, idAheadMinus, idAheadPlus, idScale, idStacked, idSideBySide, idMonday, idSunday, idPreview,
-		idFrames0, idFrames1, idFrames2, idFrames3, idFrames4,
-		idColor, idTransparency, idTransparencyValue, idTextOpen, idDaysOpen, idMoreOpen, idApplyToAll, idResetStyles, idLanguage} {
-		setEnabled(id, !on)
-	}
-	v := uintptr(0)
-	if on {
-		v = 5
-	}
-	showWindow.Call(controls[idProgress], v)
+	setVisible(idProgress, on)
+	setEnabled(idCreate, !on)
+	setEnabled(idLanguage, !on)
+	refreshWindow()
 }
 
 func settingsCopy() userSettings {
@@ -433,9 +332,7 @@ func createWallpapers() {
 
 func onFinished() {
 	setBusy(false)
-	refreshLayout()
-	refreshAuto()
-	refreshMore()
+	refreshTimer()
 	changeSlides(settingsCopy(), lastRun.res.Created > 0)
 	refreshCounter()
 	status("")
@@ -498,14 +395,10 @@ func removeUnneeded() {
 	showMessage(fmt.Sprintf(tr("Usunięto: %d z %d.", "Deleted: %d of %d."), n, len(z)), windows.MB_ICONINFORMATION)
 }
 
-func toggleAuto() {
-	settings.Auto = !settings.Auto
-	applyAuto()
-}
-
 // applyAuto saves the background settings and applies them in Windows.
 func applyAuto() {
-	refreshAuto()
+	refreshTimer()
+	refreshWindow()
 	if !saveSettings() {
 		return
 	}
@@ -533,17 +426,7 @@ func applyAuto() {
 	}
 }
 
-// refreshAuto updates the interval controls and the timer.
-func refreshAuto() {
-	if settings.Minutes > 0 {
-		setLabel(idMinutes, fmt.Sprint(settings.Minutes))
-	}
-	setEnabled(idEveryMinutes, settings.Auto && !busy)
-	setEnabled(idStartupOnly, settings.Auto && !busy)
-	setEnabled(idMinutes, settings.Auto && settings.Minutes > 0 && !busy)
-	for _, id := range []int{idAuto, idEveryMinutes, idStartupOnly} {
-		invalidate(id)
-	}
+func refreshTimer() {
 	if settings.Auto && settings.Minutes > 0 {
 		user32.NewProc("SetTimer").Call(mainWindow, 1, uintptr(settings.Minutes)*60*1000, 0)
 	} else {
@@ -552,9 +435,7 @@ func refreshAuto() {
 }
 
 func typedMinutes() int {
-	var b [16]uint16
-	user32.NewProc("GetWindowTextW").Call(controls[idMinutes], uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
-	n, err := strconv.Atoi(windows.UTF16ToString(b[:]))
+	n, err := strconv.Atoi(fieldText(idMinutes))
 	if err != nil {
 		return 15
 	}
@@ -567,107 +448,62 @@ func commitMinutes() {
 		return
 	}
 	n := typedMinutes()
+	delete(controlTexts, controls[idMinutes]) // an empty field returns to the previous value
 	if n == settings.Minutes {
-		refreshAuto() // an empty field returns to the previous value
+		refreshWindow()
 		return
 	}
 	settings.Minutes = n
 	applyAuto()
 }
 
-func onCommand(id int) {
+func removeFolder() {
+	i := int(int32(sendTo(idFolderList, 0x0188, 0, 0))) // LB_GETCURSEL
+	if i < 0 || i >= len(settings.Folders) {
+		showMessage(tr("Najpierw zaznacz folder na liście.", "First select a folder on the list."), windows.MB_ICONINFORMATION)
+		return
+	}
+	settings.Folders = append(settings.Folders[:i:i], settings.Folders[i+1:]...)
+	if saveSettings() {
+		refreshList()
+		loadPreviewPhoto()
+		status(tr("Folder zdjęto z listy. Zdjęcia zostały na dysku.", "Folder removed from the list. The photos stay on the disk."))
+	}
+}
+
+func openOutput() {
+	_ = os.MkdirAll(paths.output, 0o755)
+	openInShell(paths.output)
+}
+
+func onCommand(id int, notification uintptr) {
 	switch id {
-	case idAddFolder:
-		addFolder(pickFolder())
-	case idRemoveFolder:
-		i := int(int32(sendTo(idFolderList, 0x0188, 0, 0))) // LB_GETCURSEL
-		if i < 0 || i >= len(settings.Folders) {
-			showMessage(tr("Najpierw zaznacz folder na liście.", "First select a folder on the list."), windows.MB_ICONINFORMATION)
-			return
+	case 1:
+		chooseFirstCountry()
+	case idMinutes:
+		if notification == 0x0200 && !busy { // EN_KILLFOCUS
+			commitMinutes()
 		}
-		settings.Folders = append(settings.Folders[:i:i], settings.Folders[i+1:]...)
-		if saveSettings() {
-			refreshList()
-			loadPreviewPhoto()
-			status(tr("Folder zdjęto z listy. Zdjęcia zostały na dysku.", "Folder removed from the list. The photos stay on the disk."))
+	case idTransparencyValue:
+		switch notification {
+		case 0x0300: // EN_CHANGE
+			typedTransparency()
+		case 0x0200: // EN_KILLFOCUS: a wrong number returns to the current value
+			delete(controlTexts, controls[id])
+			refreshEdits()
 		}
-	case idAuto:
-		toggleAuto()
-	case idEveryMinutes:
-		if settings.Minutes == 0 {
-			settings.Minutes = typedMinutes()
-			applyAuto()
+	case idCountrySearch:
+		if notification == 0x0300 { // EN_CHANGE
+			searchCountry()
 		}
-	case idStartupOnly:
-		if settings.Minutes != 0 {
-			settings.Minutes = 0
-			applyAuto()
+	case idCountryList:
+		if notification == 1 { // LBN_SELCHANGE
+			chooseCountry(int(int32(sendTo(idCountryList, 0x0188, 0, 0)))) // LB_GETCURSEL
 		}
-	case idCleanUp:
-		settings.CleanUp = !settings.CleanUp
-		invalidate(idCleanUp)
-		saveSettings()
-	case idTrayIcon:
-		setTrayIconSetting(!settings.TrayIcon)
-	case idBackMinus:
-		changeCount(-1, 0)
-	case idBackPlus:
-		changeCount(1, 0)
-	case idAheadMinus:
-		changeCount(0, -1)
-	case idAheadPlus:
-		changeCount(0, 1)
-	case idStacked, idSideBySide:
-		settings.Calendar.Mode = layoutStacked
-		if id == idSideBySide {
-			settings.Calendar.Mode = layoutSide
+	default:
+		if b := buttons[id]; b.click != nil && (notification == 0 || notification == 5) { // including a quick second click
+			b.click()
 		}
-		onLayoutChanged()
-	case idMonday, idSunday:
-		settings.Calendar.SundayFirst = id == idSunday
-		onLayoutChanged()
-	case idFrames0, idFrames1, idFrames2, idFrames3, idFrames4:
-		settings.Calendar.DayFrames = frameShapes[id-idFrames0]
-		onLayoutChanged()
-	case idColor:
-		if c, ok := pickColor(mainWindow, backgroundColor()); ok {
-			look := settings.Calendar.monthStyle(selected)
-			look.R, look.G, look.B = c.R, c.G, c.B
-			settings.Calendar.setStyle(selected, look)
-			onLayoutChanged()
-		}
-	case idTextOpen:
-		openText()
-	case idDaysOpen:
-		openDays()
-	case idMoreOpen:
-		openMore()
-	case idUpdateLink:
-		askForUpdate()
-	case idApplyToAll:
-		look := settings.Calendar.monthStyle(selected)
-		settings.Calendar.Shared, settings.Calendar.Styles = &look, nil
-		onLayoutChanged()
-	case idResetStyles:
-		settings.Calendar.Shared, settings.Calendar.Styles = nil, nil
-		onLayoutChanged()
-	case idThemeSystem, idThemeLight, idThemeDark:
-		settings.Theme = map[int]string{idThemeSystem: themeSystem, idThemeLight: themeLight, idThemeDark: themeDark}[id]
-		saveSettings()
-		applyTheme()
-	case idLanguage:
-		showLanguageMenu()
-	case idCreate:
-		createWallpapers()
-	case idSlideshow:
-		openHelp(false)
-	case idOpenOutput:
-		_ = os.MkdirAll(paths.output, 0o755)
-		openInShell(paths.output)
-	case idAuthor:
-		openInShell(authorURL)
-	case idRemoveUnneeded:
-		removeUnneeded()
 	}
 }
 
@@ -678,9 +514,12 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		return 1
 	case 0x002B: // WM_DRAWITEM
 		d := (*drawItem)(*(*unsafe.Pointer)(unsafe.Pointer(&l)))
-		if d.CtlID == idFolderList {
+		switch d.CtlID {
+		case idFolderList:
 			paintFolder(d)
-		} else {
+		case idCountryList:
+			paintCountry(d)
+		default:
 			paintButton(d)
 		}
 		return 1
@@ -696,30 +535,7 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		}
 		return cardBrush
 	case 0x0111: // WM_COMMAND
-		id, notification := int(w&0xFFFF), w>>16&0xFFFF
-		if l == 0 {
-			return 0
-		}
-		if id == idMinutes {
-			if notification == 0x0200 && !busy { // EN_KILLFOCUS
-				commitMinutes()
-			}
-			return 0
-		}
-		if id == idTransparencyValue {
-			switch notification {
-			case 0x0300: // EN_CHANGE
-				typedTransparency()
-			case 0x0200: // EN_KILLFOCUS: an empty or too large number returns to the current value
-				refreshStyle()
-			}
-			return 0
-		}
-		if _, found := buttons[id]; found && (notification == 0 || notification == 5) { // including a quick second click
-			if !busy || id == idSlideshow || id == idOpenOutput || id == idTrayIcon || id == idAuthor {
-				onCommand(id)
-			}
-		}
+		onCommand(int(w&0xFFFF), w>>16&0xFFFF)
 		return 0
 	case 0x001A: // WM_SETTINGCHANGE, for example a theme change in Windows
 		if settings.Theme == themeSystem && systemPrefersDark() != darkActive {
@@ -752,7 +568,7 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		case 0x0405: // NIN_BALLOONUSERCLICK
 			showMainWindow()
 			if update.found != nil {
-				openMore()
+				showPage(pageProgram)
 			}
 		}
 		return 0
@@ -792,8 +608,7 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		checkInBackground()
 		return 0
 	case 0x007E: // WM_DISPLAYCHANGE
-		refreshLayout()
-		refreshMore()
+		refreshWindow()
 		if settings.PerMonitor {
 			checkInBackground()
 		}
@@ -827,7 +642,7 @@ func menu(s appPaths, hidden bool) {
 	classText, _ := windows.UTF16PtrFromString(windowClass)
 	defer runtime.KeepAlive(classText)
 	classPtr := uintptr(unsafe.Pointer(classText))
-	if useRunning(classPtr, hidden) {
+	if useRunning(paths, classPtr, hidden) {
 		return
 	}
 	migrated := !hidden && migrateLegacy(paths)
@@ -885,16 +700,19 @@ func menu(s appPaths, hidden bool) {
 	}
 	registerClass(sliderClass, sliderProc, uintptr(inst), cursor)
 	registerClass(previewClass, previewProc, uintptr(inst), cursor)
+	registerClass(sampleClass, sampleProc, uintptr(inst), cursor)
 	registerPopups(uintptr(inst), cursor, largeIcon)
-	buildWindow(uintptr(inst))
+	oneMonth = len(settings.Calendar.Styles) > 0
+	buildWindow()
+	showPage(pagePhotos)
 	applyTheme()
 
 	sidePad := px(16)
 	smallIcon, _, _ = user32.NewProc("LoadImageW").Call(uintptr(inst), 1, 1, sidePad, sidePad, 0)
 	sendMsg.Call(mainWindow, 0x0080, 0, smallIcon) // WM_SETICON
-	refreshLayout()
 	refreshList()
-	refreshAuto()
+	refreshTimer()
+	searchCountry()
 	refreshCounter()
 	showStartHint()
 	taskbarCreated, _, _ = user32.NewProc("RegisterWindowMessageW").Call(u16("TaskbarCreated"))
@@ -953,131 +771,4 @@ func menu(s appPaths, hidden bool) {
 		translateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		dispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
 	}
-}
-
-// buildWindow creates the controls. Coordinates are for 100% scaling.
-func buildWindow(inst uintptr) {
-	createWindow := user32.NewProc("CreateWindowExW")
-	const tabStop = 0x00010000
-	add := func(id int, className, t string, look, x, y, w, h int) uintptr {
-		k, _, _ := createWindow.Call(0, u16(className), u16(t), uintptr(0x50000000|look), px(x), px(y), px(w), px(h), mainWindow, uintptr(id), inst, 0)
-		sendMsg.Call(k, 0x0030, fontRegular, 1) // WM_SETFONT
-		controls[id] = k
-		return k
-	}
-	addButton := func(id int, o buttonSpec, pl, en string, x, y, w, h int) {
-		buttons[id] = o
-		labels[id] = func() string { return tr(pl, en) }
-		k := add(id, "BUTTON", tr(pl, en), tabStop|0x0B, x, y, w, h) // BS_OWNERDRAW
-		comctl32.NewProc("SetWindowSubclass").Call(k, subclassProc, 1, 0)
-	}
-	nextID := idFirstLabel
-	label := func(fnt uintptr, background bool, pl, en string, x, y, w, h int) {
-		k := add(nextID, "STATIC", tr(pl, en), 0x80, x, y, w, h) // SS_NOPREFIX
-		sendMsg.Call(k, 0x0030, fnt, 1)
-		onBackground[k] = background
-		addLabel(k, fnt)
-		setControlText(k, tr(pl, en))
-		labels[nextID] = func() string { return tr(pl, en) }
-		nextID++
-	}
-	addValue := func(id int, fnt uintptr, background, muted bool, look, x, y, w, h int) {
-		k := add(id, "STATIC", "", 0x80|look, x, y, w, h)
-		sendMsg.Call(k, 0x0030, fnt, 1)
-		onBackground[k], mutedLabels[k] = background, muted
-		addLabel(k, fnt)
-	}
-	addSlider := func(id int, s slider, look, x, y, w, h int) {
-		sliders[id] = &s
-		add(id, sliderClass, "", look, x, y, w, h)
-	}
-	mode := func(t string) func() bool { return func() bool { return settings.Calendar.Mode == t } }
-
-	// header
-	label(fontTitle, true, appName, appName, 20, 14, 500, 28)
-	themeIs := func(m string) func() bool { return func() bool { return settings.Theme == m } }
-	addButton(idThemeSystem, buttonSpec{buttonKind: kindSegmentLeft, onBackground: true, isActive: themeIs(themeSystem)}, "Systemowy", "System", 662, 13, 102, 28)
-	addButton(idThemeLight, buttonSpec{buttonKind: kindSegmentMiddle, onBackground: true, isActive: themeIs(themeLight)}, "Jasny", "Light", 764, 13, 68, 28)
-	addButton(idThemeDark, buttonSpec{buttonKind: kindSegmentRight, onBackground: true, isActive: themeIs(themeDark)}, "Ciemny", "Dark", 832, 13, 74, 28)
-	addButton(idLanguage, buttonSpec{buttonKind: kindDropdown, onBackground: true}, "", "", 920, 13, 144, 28)
-	labels[idLanguage] = func() string { return languageName(language) }
-
-	// left card: photos and background work
-	label(fontSemibold, false, "Foldery ze zdjęciami", "Photo folders", 32, 64, 360, 22)
-	k := add(idFolderList, "LISTBOX", "", tabStop|0x00200000|0x0010|0x0040|0x0100, 34, 92, 364, 104)
-	sendMsg.Call(k, 0x01A0, 0, px(26)) // LB_SETITEMHEIGHT
-	addButton(idAddFolder, buttonSpec{buttonKind: kindNormal}, "Dodaj folder…", "Add folder…", 32, 208, 180, 32)
-	addButton(idRemoveFolder, buttonSpec{buttonKind: kindNormal}, "Zdejmij z listy", "Remove from list", 220, 208, 180, 32)
-
-	label(fontSemibold, false, "Działanie w tle", "Background work", 32, 262, 206, 22)
-	addButton(idMoreOpen, buttonSpec{buttonKind: kindNormal}, "Więcej ustawień…", "More settings…", 246, 258, 154, 27)
-	addButton(idAuto, buttonSpec{buttonKind: kindToggle, onBackground: false, isActive: func() bool { return settings.Auto }},
-		"Uruchamiaj i sprawdzaj po starcie Windows", "Run and check when Windows starts", 32, 286, 368, 26)
-	addButton(idStartupOnly, buttonSpec{buttonKind: kindSegmentLeft, onBackground: false, isActive: func() bool { return settings.Minutes == 0 }}, "Tylko wtedy", "Only then", 32, 318, 112, 28)
-	addButton(idEveryMinutes, buttonSpec{buttonKind: kindSegmentRight, onBackground: false, isActive: func() bool { return settings.Minutes > 0 }}, "a potem co", "and then every", 144, 318, 136, 28)
-	add(idMinutes, "EDIT", "15", tabStop|0x2000|0x0080|0x0001, 295, 323, 46, 19) // digits only, centered
-	sendTo(idMinutes, 0x00C5, 5, 0)                                              // EM_LIMITTEXT
-	label(fontRegular, false, "min", "min", 352, 323, 40, 20)
-	addButton(idCleanUp, buttonSpec{buttonKind: kindToggle, onBackground: false, isActive: func() bool { return settings.CleanUp }},
-		"Usuwaj niepotrzebne kopie tapet", "Delete unneeded wallpaper copies", 32, 360, 368, 28)
-	addButton(idTrayIcon, buttonSpec{buttonKind: kindToggle, onBackground: false, isActive: func() bool { return settings.TrayIcon }},
-		"Pokazuj ikonę przy zegarze", "Show an icon near the clock", 32, 394, 368, 28)
-
-	// right card: calendar look
-	label(fontSemibold, false, "Wygląd kalendarza", "Calendar look", 444, 64, 260, 22)
-	addButton(idTextOpen, buttonSpec{buttonKind: kindNormal}, "Czcionka i kolory…", "Font and colors…", 884, 60, 164, 27)
-	addButton(idDaysOpen, buttonSpec{buttonKind: kindNormal}, "Święta i dni…", "Holidays and today…", 712, 60, 164, 27)
-	stepper := func(x int, pl, en string, minus, value, plus int) {
-		label(fontRegular, false, pl, en, x, 97, 64, 20)
-		addButton(minus, buttonSpec{buttonKind: kindNormal}, "–", "–", x+66, 92, 28, 28)
-		addValue(value, fontSemibold, false, false, 1, x+95, 97, 26, 20)
-		addButton(plus, buttonSpec{buttonKind: kindNormal}, "+", "+", x+122, 92, 28, 28)
-	}
-	stepper(444, "Wstecz", "Back", idBackMinus, idBackValue, idBackPlus)
-	stepper(604, "Naprzód", "Ahead", idAheadMinus, idAheadValue, idAheadPlus)
-	addButton(idStacked, buttonSpec{buttonKind: kindSegmentLeft, onBackground: false, isActive: mode(layoutStacked)}, "Pod sobą", "Stacked", 764, 92, 88, 28)
-	addButton(idSideBySide, buttonSpec{buttonKind: kindSegmentRight, onBackground: false, isActive: mode(layoutSide)}, "Obok siebie", "Side by side", 852, 92, 96, 28)
-	addButton(idMonday, buttonSpec{buttonKind: kindSegmentLeft, onBackground: false, isActive: func() bool { return !settings.Calendar.SundayFirst }}, "Pon", "Mon", 960, 92, 44, 28)
-	addButton(idSunday, buttonSpec{buttonKind: kindSegmentRight, onBackground: false, isActive: func() bool { return settings.Calendar.SundayFirst }}, "Ndz", "Sun", 1004, 92, 44, 28)
-	addValue(idScaleLabel, fontRegular, false, false, 0, 444, 131, 116, 20)
-	addSlider(idScale, slider{min: minScale / 5, max: maxScale / 5, step: 2}, tabStop, 560, 128, 196, 26)
-	label(fontRegular, false, "Ramki dni", "Day frames", 768, 131, 84, 20)
-	for i, n := range [][2]string{{"Brak", "None"}, {"Kwadraty", "Squares"}, {"Zaokrąglone", "Rounded"}, {"Koła", "Circles"}, {"Kratka", "Grid"}} {
-		r := kindSegmentMiddle
-		if i == 0 {
-			r = kindSegmentLeft
-		} else if i == len(frameShapes)-1 {
-			r = kindSegmentRight
-		}
-		shape := frameShapes[i]
-		addButton(idFrames0+i, buttonSpec{buttonKind: r, isActive: func() bool { return settings.Calendar.DayFrames == shape }, showShape: true},
-			n[0], n[1], 853+i*39, 127, 39, 28)
-	}
-	add(idPreview, previewClass, "", 0, 444, 160, 448, 252)
-	addValue(idHint, fontRegular, false, true, 0, 444, 418, 604, 44)
-
-	addValue(idStyleTitle, fontSemibold, false, false, 0, 922, 160, 134, 20)
-	addValue(idStyleNote, fontRegular, false, true, 0, 922, 182, 134, 40)
-	addButton(idColor, buttonSpec{buttonKind: kindSwatch, swatch: backgroundColor}, "Kolor tła…", "Color…", 922, 224, 126, 30)
-	label(fontRegular, false, "Przezroczystość", "Transparency", 922, 262, 134, 20)
-	add(idTransparencyValue, "EDIT", "", tabStop|0x2000|0x0080|0x0001, 925, 310, 44, 19) // digits only, centered
-	sendTo(idTransparencyValue, 0x00C5, 3, 0)                                            // EM_LIMITTEXT
-	label(fontRegular, false, "%", "%", 977, 310, 20, 20)
-	addSlider(idTransparency, slider{min: 0, max: 100, step: 10, snap: 5}, tabStop, 914, 281, 142, 24)
-	addButton(idApplyToAll, buttonSpec{buttonKind: kindNormal}, "Dla wszystkich", "Apply to all", 922, 342, 126, 30)
-	addButton(idResetStyles, buttonSpec{buttonKind: kindNormal}, "Domyślne tła", "Reset colors", 922, 380, 126, 30)
-
-	// bottom bar
-	addValue(idCounter, fontRegular, true, false, 0, 20, 480, 400, 20)
-	addValue(idStatus, fontRegular, true, true, 0, 20, 500, 400, 40)
-	addSlider(idProgress, slider{max: 1, progress: true}, 0, 20, 526, 392, 6)
-	showWindow.Call(controls[idProgress], 0)
-	addButton(idRemoveUnneeded, buttonSpec{buttonKind: kindNormal, onBackground: true}, "Usuń zbędne…", "Clean up…", 428, 480, 134, 34)
-	addButton(idOpenOutput, buttonSpec{buttonKind: kindNormal, onBackground: true}, "Otwórz folder", "Open folder", 570, 480, 134, 34)
-	addButton(idSlideshow, buttonSpec{buttonKind: kindNormal, onBackground: true}, "Ustaw pokaz slajdów", "Set up slideshow", 712, 480, 166, 34)
-	addButton(idCreate, buttonSpec{buttonKind: kindPrimary, onBackground: true}, "Utwórz tapety", "Create wallpapers", 886, 480, 178, 34)
-	addButton(idAuthor, buttonSpec{buttonKind: kindLink, onBackground: true}, "Autor: lepigeon-dev (GitHub)", "Author: lepigeon-dev (GitHub)", 844, 518, 220, 20)
-	addButton(idUpdateLink, buttonSpec{buttonKind: kindUpdate, onBackground: true}, "", "", 428, 518, 400, 20)
-	labels[idUpdateLink] = newVersionText
-	showWindow.Call(controls[idUpdateLink], 0)
 }

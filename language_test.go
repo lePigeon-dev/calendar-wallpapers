@@ -45,14 +45,27 @@ func englishTexts(t *testing.T) map[string]bool {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch v := n.(type) {
 			case *ast.CallExpr:
-				if id, ok := v.Fun.(*ast.Ident); ok && (id.Name == "tr" || id.Name == "addButton" || id.Name == "label" || id.Name == "stepper") {
+				name := ""
+				switch f := v.Fun.(type) {
+				case *ast.Ident:
+					name = f.Name
+				case *ast.SelectorExpr: // methods of builder
+					name = f.Sel.Name
+				}
+				switch name {
+				case "tr", "label", "note", "button", "toggle", "stepper", "color":
 					pair(v.Args)
 				}
-			case *ast.CompositeLit: // [][2]string{{"Polish", "English"}, ...}
-				if a, ok := v.Type.(*ast.ArrayType); ok {
-					if inner, ok := a.Elt.(*ast.ArrayType); ok && inner.Len != nil {
-						for _, e := range v.Elts {
-							pair(e.(*ast.CompositeLit).Elts)
+			case *ast.CompositeLit: // {{"Polish", "English"}, ...}
+				a, ok := v.Type.(*ast.ArrayType)
+				if !ok {
+					break
+				}
+				_, pairs := a.Elt.(*ast.ArrayType)
+				if id, ok := a.Elt.(*ast.Ident); pairs || ok && id.Name == "segment" {
+					for _, e := range v.Elts {
+						if c, ok := e.(*ast.CompositeLit); ok {
+							pair(c.Elts)
 						}
 					}
 				}

@@ -66,10 +66,10 @@ func regionFromWindows() string {
 }
 
 // load also sets the language and the folder for ready wallpapers.
-func (s *appPaths) load() (userSettings, error) {
-	u, err := loadSettings(s.settingsFile, systemLanguage())
+func (p *appPaths) load() (userSettings, error) {
+	u, err := loadSettings(p.settingsFile, systemLanguage())
 	setLanguage(u.Language)
-	s.output = filepath.Join(s.pictures, u.Output)
+	p.output = filepath.Join(p.pictures, u.Output)
 	return u, err
 }
 
@@ -286,8 +286,8 @@ func schtasks(arg ...string) error {
 	return nil
 }
 
-// The task repeats forever at the given interval, counted from 00:01, also on battery.
-// Runs missed while the computer was off or asleep are made up for.
+// createTask schedules checks at the given interval, also on battery. Missed runs
+// are made up for.
 func createTask(s appPaths, minutes int) error {
 	u, err := user.Current()
 	if err != nil {

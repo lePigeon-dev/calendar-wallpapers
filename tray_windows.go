@@ -52,14 +52,14 @@ func setTrayIcon(on bool) {
 	}
 }
 
-func showBalloon(drawLabel string) {
+func showBalloon(text string) {
 	if !trayIconVisible {
 		return
 	}
 	n := trayIconData()
 	n.Flags = 0x10 // NIF_INFO
 	n.InfoFlags = 1
-	a, _ := windows.UTF16FromString(drawLabel)
+	a, _ := windows.UTF16FromString(text)
 	copy(n.Info[:255], a)
 	b, _ := windows.UTF16FromString(appName)
 	copy(n.InfoTitle[:63], b)
@@ -99,9 +99,9 @@ func setTrayIconSetting(on bool) {
 		return
 	}
 	settings.TrayIcon = on
-	invalidate(idTrayIcon)
 	setTrayIcon(on)
 	saveSettings()
+	refreshWindow()
 }
 
 func showTrayMenu() {

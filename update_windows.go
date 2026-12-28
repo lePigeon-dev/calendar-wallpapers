@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -74,14 +75,7 @@ func newVersionText() string {
 
 func setUpdateStatus(t string) {
 	update.status = t
-	labels[idUpdateLink] = newVersionText
-	v := uintptr(0)
-	if update.found != nil {
-		v = 5
-	}
-	showWindow.Call(controls[idUpdateLink], v)
-	invalidate(idUpdateLink)
-	refreshMore()
+	refreshWindow()
 }
 
 // tickUpdate runs every minute. Automatic installation waits until the window is
@@ -175,9 +169,19 @@ func isInstalledCopy(s appPaths) bool {
 	return err == nil && strings.EqualFold(filepath.Clean(self), filepath.Clean(s.exe))
 }
 
-// useRunning shows the window of the program if it is already running in this or
-// a newer version. An older one is closed, so that this one can take its place.
-func useRunning(class uintptr, hidden bool) bool {
+func isSameProgram(s appPaths) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return true
+	}
+	a, err1 := os.ReadFile(self)
+	b, err2 := os.ReadFile(s.exe)
+	return err1 != nil || err2 != nil || bytes.Equal(a, b)
+}
+
+// useRunning shows the window of the program if it is already running. An older
+// version, or another build of the same one, is closed and replaced.
+func useRunning(s appPaths, class uintptr, hidden bool) bool {
 	find := func() uintptr {
 		h, _, _ := user32.NewProc("FindWindowW").Call(class, 0)
 		return h
@@ -188,7 +192,8 @@ func useRunning(class uintptr, hidden bool) bool {
 	}
 	var version uintptr
 	user32.NewProc("SendMessageTimeoutW").Call(h, msgVersion, 0, 0, 2, 5000, uintptr(unsafe.Pointer(&version))) // SMTO_ABORTIFHUNG
-	if int(version) < versionNumber(appVersion) {
+	own := versionNumber(appVersion)
+	if int(version) < own || int(version) == own && !hidden && fileExists(s.exe) && !isSameProgram(s) {
 		postMsg.Call(h, msgQuit, 0, 0) // it finishes creating wallpapers first
 		for i := 0; i < 1200; i++ {
 			if h = find(); h == 0 {

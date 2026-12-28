@@ -61,13 +61,13 @@ func TestCountries(t *testing.T) {
 
 func TestWeekNumbers(t *testing.T) {
 	d := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	if n := weekNumber(d, false); n != 53 {
+	if n := weekNumber(d); n != 53 {
 		t.Error(n)
 	}
-	if n := weekNumber(d.AddDate(0, 0, -1), true); n != 1 { // the week with January 1, 2027
+	if n := weekNumber(d.AddDate(0, 0, -1)); n != 1 { // the week with January 1, 2027
 		t.Error(n)
 	}
-	if n := weekNumber(time.Date(2027, 1, 3, 12, 0, 0, 0, time.UTC), true); n != 2 {
+	if n := weekNumber(time.Date(2027, 1, 3, 12, 0, 0, 0, time.UTC)); n != 2 {
 		t.Error(n)
 	}
 }

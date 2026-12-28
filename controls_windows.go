@@ -73,16 +73,15 @@ func applyTheme() {
 	if mainWindow == 0 {
 		return
 	}
-	listTheme := "Explorer"
-	if darkActive {
-		listTheme = "DarkMode_Explorer"
-	}
 	closePopups()
 	setDarkTitle(mainWindow)
-	if p := windows.NewLazySystemDLL("uxtheme.dll").NewProc("SetWindowTheme"); p.Find() == nil {
-		p.Call(controls[idFolderList], u16(listTheme), 0) // scroll bar
-	}
-	user32.NewProc("RedrawWindow").Call(mainWindow, 0, 0, 0x1|0x4|0x80) // the whole window with its controls
+	setListTheme()
+	repaintWindow()
+}
+
+func repaintWindow() {
+	windowBackground = nil
+	user32.NewProc("RedrawWindow").Call(mainWindow, 0, 0, 0x1|0x4|0x80) // with all controls
 }
 
 type buttonKind int
@@ -99,15 +98,17 @@ const (
 	kindChoice   // one of several options, highlighted when active
 	kindLink     // web link
 	kindUpdate   // link about a new version
+	kindPage     // item of the navigation
 )
 
 type buttonSpec struct {
 	buttonKind   buttonKind
 	onBackground bool        // sits on the window background, not on a card
-	showShape    bool        // shows a frame shape instead of text
+	shape        *string     // frame shape shown instead of text
 	fontFor      string      // language whose font is used for the text
 	swatch       func() rgb  // color shown by kindSwatch
 	isActive     func() bool // toggle is on or segment is selected
+	click        func()
 }
 
 type slider struct {
@@ -115,6 +116,8 @@ type slider struct {
 	snap                int  // positions chosen with the mouse or keyboard are multiples of this
 	progress            bool // progress bar only, no handle
 	dragged             bool
+	get                 func() int // position for the current settings
+	set                 func(int)
 }
 
 var (
@@ -135,6 +138,20 @@ func px(v int) uintptr  { return uintptr(pxi(v)) }
 func pxf(v int) float64 { return float64(v) * float64(windowDPI) / 96 }
 
 func invalidate(id int) { user32.NewProc("InvalidateRect").Call(controls[id], 0, 0) }
+
+var lastShown = map[int]bool{}
+
+func setVisible(id int, on bool) {
+	if shown, known := lastShown[id]; known && shown == on {
+		return
+	}
+	lastShown[id] = on
+	v := uintptr(0)
+	if on {
+		v = 5
+	}
+	showWindow.Call(controls[id], v)
+}
 
 func setEnabled(id int, on bool) {
 	v := uintptr(0)
@@ -226,13 +243,11 @@ var windowBackground *image.RGBA
 func paintBackground(dc uintptr) {
 	if windowBackground == nil {
 		windowBackground = newCanvas(pxi(clientWidth), pxi(clientHeight), pal.background)
-		drawBox(windowBackground, imageRect(16, 54, 400, 418), pxf(10), pal.card, pal.border)
-		drawBox(windowBackground, imageRect(428, 54, 636, 418), pxf(10), pal.card, pal.border)
-		drawBox(windowBackground, imageRect(32, 90, 368, 108), pxf(6), pal.card, pal.strongBorder)                      // folder list
-		drawBox(windowBackground, imageRect(292, 318, 52, 28), pxf(6), pal.card, pal.strongBorder)                      // minutes
-		drawBox(windowBackground, imageRect(922, 306, 50, 26), pxf(6), pal.card, pal.strongBorder)                      // transparency
-		draw.Draw(windowBackground, imageRect(32, 252, 368, 1), image.NewUniform(pal.border), image.Point{}, draw.Src)  // card divider
-		draw.Draw(windowBackground, imageRect(908, 160, 1, 252), image.NewUniform(pal.border), image.Point{}, draw.Src) // next to the preview
+		drawBox(windowBackground, imageRect(212, 14, 428, 486), pxf(10), pal.card, pal.border)
+		drawBox(windowBackground, imageRect(652, 14, 412, 486), pxf(10), pal.card, pal.border)
+		for _, f := range pageFrames[currentPage] {
+			drawBox(windowBackground, imageRect(f[0], f[1], f[2], f[3]), pxf(6), pal.card, pal.strongBorder)
+		}
 	}
 	mem, done := memoryDC(dc, windowBackground)
 	defer done()
@@ -294,7 +309,7 @@ func paintButton(d *drawItem) {
 		textColor = colorRef(pal.faint)
 	}
 	r := [4]int32{0, 0, int32(w), int32(h)}
-	flags := uintptr(0x1 | 0x4) // centered
+	flags := uintptr(0x1 | 0x4) // centered; 0x4 = only vertically
 	cell := o.Rect
 	if focused && p.buttonKind != kindToggle && p.buttonKind != kindSegmentLeft && p.buttonKind != kindSegmentMiddle && p.buttonKind != kindSegmentRight && p.buttonKind != kindLink && p.buttonKind != kindUpdate {
 		blendRoundRect(o, cell, pxf(7), color.NRGBA{pal.accent.R, pal.accent.G, pal.accent.B, 90})
@@ -374,7 +389,16 @@ func paintButton(d *drawItem) {
 		if hovered || focused {
 			textColor, fnt = colorRef(pal.accentText), fontLink
 		}
-		flags = 0x2 | 0x4 // right-aligned
+		flags = 0x4
+	case kindPage:
+		if active {
+			blendRoundRect(o, cell, pxf(6), pal.border)
+			blendRoundRect(o, image.Rect(0, h/2-pxi(9), pxi(4), h/2+pxi(9)), pxf(2), pal.accent)
+			fnt = fontSemibold
+		} else if hovered {
+			blendRoundRect(o, cell, pxf(6), pal.track)
+		}
+		r[0], flags = int32(pxi(8)), 0x4
 	case kindUpdate:
 		textColor, fnt = colorRef(pal.accentText), fontSemibold
 		if hovered || focused {
@@ -408,8 +432,8 @@ func paintButton(d *drawItem) {
 		r[0] = int32(trackW + pxi(10))
 		flags = 0x4
 	}
-	if p.showShape {
-		paintShape(o, frameShapes[int(d.CtlID)-idFrames0], uint32(textColor))
+	if p.shape != nil {
+		paintShape(o, *p.shape, uint32(textColor))
 		t = ""
 	}
 	mem, done := memoryDC(d.DC, o)
@@ -486,13 +510,6 @@ func registerClass(classNameText string, proc func(h, m, w, l uintptr) uintptr, 
 	user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc)))
 }
 
-func setSlider(id, pos int) {
-	if s := sliders[id]; s != nil && s.pos != pos {
-		s.pos = min(max(pos, s.min), s.max)
-		invalidate(id)
-	}
-}
-
 func sliderProc(h, m, w, l uintptr) uintptr {
 	ctrlID, _, _ := user32.NewProc("GetDlgCtrlID").Call(h)
 	id := int(ctrlID)
@@ -509,7 +526,12 @@ func sliderProc(h, m, w, l uintptr) uintptr {
 		if pos != s.pos || !dragged {
 			s.pos = pos
 			invalidate(id)
-			onSlider(id, pos, dragged)
+			s.set(pos)
+			if dragged {
+				refreshWindow()
+			} else {
+				changed()
+			}
 		}
 	}
 	fromMouse := func() int {
