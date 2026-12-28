@@ -79,7 +79,7 @@ func loadSettings(path, systemLanguage string) (userSettings, error) {
 		u.Language = systemLanguage
 	}
 	if u.Output == "" {
-		u.Output = appName
+		u.Output = defaultOutput
 	}
 	u.Calendar = u.Calendar.normalized()
 	u.Minutes = min(max(u.Minutes, 0), maxMinutes)

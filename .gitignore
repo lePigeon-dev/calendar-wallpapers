@@ -1,0 +1,5 @@
+*.exe
+dist/
+*-state.json
+.idea/
+.vscode/

@@ -31,7 +31,7 @@ Supported photos: JPG, PNG, BMP, GIF, WebP, TIFF. HEIC is not supported.
 1. Download the `.exe` from the **Releases** page and run it. The file is not signed, so Windows may show a warning: choose **More info**, then **Run anyway**.
 2. Click **Add folder** and choose a folder with photos.
 3. Set the calendar look and click **Create wallpapers**.
-4. Click **Set up slideshow**. In Windows settings choose **Slideshow**, pick the folder shown by the program, and set the fit to **Fill**.
+4. Click **Set up slideshow**. In Windows settings choose **Slideshow**, pick the folder shown by the program, and set the fit to **Fill**. The steps stay on screen while you do it.
 
 You only do this once.
 
@@ -46,7 +46,7 @@ You only do this once.
 | What | Where |
 | --- | --- |
 | Program copy, settings, log | `%LOCALAPPDATA%\CalendarWallpapers` |
-| Ready wallpapers | `Calendar Wallpapers` in your **Pictures** folder |
+| Ready wallpapers | `CalendarWallpapers\ReadyWallpapers` in your **Pictures** folder |
 | Startup entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Periodic check | a Task Scheduler task named `Calendar Wallpapers` |
 
@@ -70,17 +70,18 @@ cd resources
 windres app.rc -O coff -o ../resources_windows_amd64.syso
 ```
 
-To publish a release, push a tag such as `v1.5.0`. GitHub Actions builds the program and attaches it to the release.
+To publish a release, push a tag such as `v1.6.0`. GitHub Actions builds the program and attaches it to the release.
 
 ### Code overview
 
 | File | Contents |
 | --- | --- |
 | `main.go` | settings, finding photos, creating and cleaning up copies |
+| `output.go` | folder for ready wallpapers |
 | `render.go` | reading and scaling photos, drawing the calendar, saving PNG |
 | `layout.go` | calendar layout and styles |
 | `language.go` | languages |
-| `window_windows.go`, `controls_windows.go`, `preview_windows.go` | window, controls and preview |
+| `window_windows.go`, `controls_windows.go`, `preview_windows.go`, `help_windows.go` | window, controls, preview and slideshow instructions |
 | `tray_windows.go`, `system_windows.go` | tray icon, startup, Task Scheduler |
 | `legacy.go`, `legacy_windows.go` | moving settings from versions 1–4, which had a Polish name |
 
@@ -93,6 +94,10 @@ go run . --test "photos" "output" 1920x1080 2026-12-28 '{"MonthsBack":1,"MonthsA
 ## Author
 
 [lepigeon-dev](https://github.com/lepigeon-dev)
+
+## License
+
+See [LICENSE.txt](LICENSE.txt).
 
 ## Third-party components
 

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"strconv"
 	"sync"
 	"time"
 	"unsafe"
@@ -72,10 +73,36 @@ func refreshStyle() {
 	n, note := monthLabel(selected)
 	setLabel(idStyleTitle, n)
 	setLabel(idStyleNote, note)
-	setLabel(idTransparencyValue, fmt.Sprintf("%d%%", 100-look.Opacity))
+	if !typingTransparency {
+		settingTransparency = true
+		setLabel(idTransparencyValue, fmt.Sprint(100-look.Opacity))
+		settingTransparency = false
+	}
 	setSlider(idTransparency, 100-look.Opacity)
 	invalidate(idColor)
 	redrawPreview()
+}
+
+var typingTransparency, settingTransparency bool
+
+// typedTransparency applies the number in the transparency field while the
+// user is typing, without rewriting the field.
+func typedTransparency() {
+	var b [8]uint16
+	user32.NewProc("GetWindowTextW").Call(controls[idTransparencyValue], uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	n, err := strconv.Atoi(windows.UTF16ToString(b[:]))
+	if err != nil || settingTransparency || busy {
+		return // empty for now, or changed by the program
+	}
+	look := settings.Calendar.monthStyle(selected)
+	if n = 100 - min(max(n, 0), 100); n == look.Opacity {
+		return
+	}
+	look.Opacity = n
+	settings.Calendar.setStyle(selected, look)
+	typingTransparency = true
+	onLayoutChanged()
+	typingTransparency = false
 }
 
 func onSlider(id, pos int, dragged bool) {

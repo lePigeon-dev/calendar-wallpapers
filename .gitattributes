@@ -1,0 +1,7 @@
+* text=auto
+*.go text eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.otf binary
+*.syso binary

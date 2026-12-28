@@ -15,27 +15,27 @@ import (
 // ---------- window look: colors, fonts and custom controls ----------
 
 type palette struct {
-	background, card, drawBox, strongBorder, track, hover, selected color.NRGBA
-	accent, accentHover, accentPressed, accentDisabled, accentText  color.NRGBA
-	drawLabel, muted, faint                                         color.NRGBA
+	background, card, border, strongBorder, track, hover, selected color.NRGBA
+	accent, accentHover, accentPressed, accentDisabled, accentText color.NRGBA
+	text, muted, faint                                             color.NRGBA
 }
 
 var (
 	lightPalette = palette{
 		background: color.NRGBA{241, 243, 247, 255}, card: color.NRGBA{255, 255, 255, 255},
-		drawBox: color.NRGBA{222, 226, 233, 255}, strongBorder: color.NRGBA{190, 197, 208, 255},
+		border: color.NRGBA{222, 226, 233, 255}, strongBorder: color.NRGBA{190, 197, 208, 255},
 		track: color.NRGBA{234, 237, 242, 255}, hover: color.NRGBA{244, 246, 249, 255}, selected: color.NRGBA{253, 233, 231, 255},
 		accent: color.NRGBA{208, 62, 58, 255}, accentHover: color.NRGBA{188, 50, 47, 255}, accentPressed: color.NRGBA{164, 40, 38, 255},
 		accentDisabled: color.NRGBA{226, 170, 168, 255}, accentText: color.NRGBA{190, 48, 45, 255},
-		drawLabel: color.NRGBA{31, 36, 48, 255}, muted: color.NRGBA{98, 105, 118, 255}, faint: color.NRGBA{163, 170, 181, 255},
+		text: color.NRGBA{31, 36, 48, 255}, muted: color.NRGBA{98, 105, 118, 255}, faint: color.NRGBA{163, 170, 181, 255},
 	}
 	darkPalette = palette{
 		background: color.NRGBA{24, 26, 31, 255}, card: color.NRGBA{35, 38, 45, 255},
-		drawBox: color.NRGBA{54, 58, 68, 255}, strongBorder: color.NRGBA{82, 88, 101, 255},
+		border: color.NRGBA{54, 58, 68, 255}, strongBorder: color.NRGBA{82, 88, 101, 255},
 		track: color.NRGBA{26, 28, 34, 255}, hover: color.NRGBA{47, 51, 60, 255}, selected: color.NRGBA{84, 44, 46, 255},
 		accent: color.NRGBA{214, 72, 68, 255}, accentHover: color.NRGBA{228, 90, 85, 255}, accentPressed: color.NRGBA{184, 54, 51, 255},
 		accentDisabled: color.NRGBA{96, 58, 60, 255}, accentText: color.NRGBA{255, 138, 132, 255},
-		drawLabel: color.NRGBA{234, 237, 242, 255}, muted: color.NRGBA{164, 171, 184, 255}, faint: color.NRGBA{104, 110, 123, 255},
+		text: color.NRGBA{234, 237, 242, 255}, muted: color.NRGBA{164, 171, 184, 255}, faint: color.NRGBA{104, 110, 123, 255},
 	}
 	pal = lightPalette // palette in use
 
@@ -73,13 +73,12 @@ func applyTheme() {
 	if mainWindow == 0 {
 		return
 	}
-	v, listTheme := uint32(0), "Explorer"
+	listTheme := "Explorer"
 	if darkActive {
-		v, listTheme = 1, "DarkMode_Explorer"
+		listTheme = "DarkMode_Explorer"
 	}
-	if p := windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute"); p.Find() == nil {
-		p.Call(mainWindow, 20, uintptr(unsafe.Pointer(&v)), 4) // dark title bar
-	}
+	closeHelp()
+	setDarkTitle(mainWindow)
 	if p := windows.NewLazySystemDLL("uxtheme.dll").NewProc("SetWindowTheme"); p.Find() == nil {
 		p.Call(controls[idFolderList], u16(listTheme), 0) // scroll bar
 	}
@@ -108,6 +107,7 @@ type buttonSpec struct {
 
 type slider struct {
 	min, max, pos, step int
+	snap                int  // positions chosen with the mouse or keyboard are multiples of this
 	progress            bool // progress bar only, no handle
 	dragged             bool
 }
@@ -202,6 +202,21 @@ func newCanvas(w, h int, c color.NRGBA) *image.RGBA {
 	return o
 }
 
+func setDarkTitle(h uintptr) {
+	v := uint32(0)
+	if darkActive {
+		v = 1
+	}
+	if p := windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute"); p.Find() == nil {
+		p.Call(h, 20, uintptr(unsafe.Pointer(&v)), 4) // DWMWA_USE_IMMERSIVE_DARK_MODE
+	}
+}
+
+// imageRect scales a rectangle given for 100% scaling.
+func imageRect(x, y, w, h int) image.Rectangle {
+	return image.Rect(pxi(x), pxi(y), pxi(x+w), pxi(y+h))
+}
+
 // ---------- window background with cards ----------
 
 var windowBackground *image.RGBA
@@ -209,13 +224,13 @@ var windowBackground *image.RGBA
 func paintBackground(dc uintptr) {
 	if windowBackground == nil {
 		windowBackground = newCanvas(pxi(clientWidth), pxi(clientHeight), pal.background)
-		pr := func(x, y, w, h int) image.Rectangle { return image.Rect(pxi(x), pxi(y), pxi(x+w), pxi(y+h)) }
-		drawBox(windowBackground, pr(16, 54, 400, 418), pxf(10), pal.card, pal.drawBox)
-		drawBox(windowBackground, pr(428, 54, 636, 418), pxf(10), pal.card, pal.drawBox)
-		drawBox(windowBackground, pr(32, 90, 368, 108), pxf(6), pal.card, pal.strongBorder)                       // folder list
-		drawBox(windowBackground, pr(292, 318, 52, 28), pxf(6), pal.card, pal.strongBorder)                       // minutes
-		draw.Draw(windowBackground, pr(32, 252, 368, 1), image.NewUniform(pal.drawBox), image.Point{}, draw.Src)  // card divider
-		draw.Draw(windowBackground, pr(908, 160, 1, 252), image.NewUniform(pal.drawBox), image.Point{}, draw.Src) // next to the preview
+		drawBox(windowBackground, imageRect(16, 54, 400, 418), pxf(10), pal.card, pal.border)
+		drawBox(windowBackground, imageRect(428, 54, 636, 418), pxf(10), pal.card, pal.border)
+		drawBox(windowBackground, imageRect(32, 90, 368, 108), pxf(6), pal.card, pal.strongBorder)                      // folder list
+		drawBox(windowBackground, imageRect(292, 318, 52, 28), pxf(6), pal.card, pal.strongBorder)                      // minutes
+		drawBox(windowBackground, imageRect(922, 306, 50, 26), pxf(6), pal.card, pal.strongBorder)                      // transparency
+		draw.Draw(windowBackground, imageRect(32, 252, 368, 1), image.NewUniform(pal.border), image.Point{}, draw.Src)  // card divider
+		draw.Draw(windowBackground, imageRect(908, 160, 1, 252), image.NewUniform(pal.border), image.Point{}, draw.Src) // next to the preview
 	}
 	mem, done := memoryDC(dc, windowBackground)
 	defer done()
@@ -272,7 +287,7 @@ func paintButton(d *drawItem) {
 	}
 	o := newCanvas(w, h, surface)
 	t := controlText(int(d.CtlID))
-	textColor, fnt := colorRef(pal.drawLabel), fontRegular
+	textColor, fnt := colorRef(pal.text), fontRegular
 	if disabled {
 		textColor = colorRef(pal.faint)
 	}
@@ -299,7 +314,7 @@ func paintButton(d *drawItem) {
 	case kindNormal, kindSwatch:
 		c := pal.card
 		if pressed {
-			c = pal.drawBox
+			c = pal.border
 		} else if hovered {
 			c = pal.hover
 		}
@@ -322,7 +337,7 @@ func paintButton(d *drawItem) {
 		}
 		blendRoundRect(o, whole, pxf(7), pal.track)
 		if p.onBackground {
-			blendRoundRect(o, whole, pxf(7), pal.drawBox)
+			blendRoundRect(o, whole, pxf(7), pal.border)
 		}
 		if active {
 			drawBox(o, pick, pxf(5), pal.hover, pal.strongBorder)
@@ -355,7 +370,7 @@ func paintButton(d *drawItem) {
 			c = pal.accent
 		}
 		if disabled {
-			c = pal.drawBox
+			c = pal.border
 		} else if hovered && active {
 			c = pal.accentHover
 		}
@@ -424,7 +439,7 @@ func paintFolder(d *drawItem) {
 	blendRoundRect(o, image.Rect(x, y+pxi(2), x+pxi(17), y+pxi(13)), pxf(2), yellow)
 	mem, done := memoryDC(d.DC, o)
 	defer done()
-	drawTextIn(mem, fontRegular, settings.Folders[i], [4]int32{int32(pxi(34)), 0, int32(w - pxi(6)), int32(h)}, colorRef(pal.drawLabel), 0x4|0x4000) // shorten the middle of the path
+	drawTextIn(mem, fontRegular, settings.Folders[i], [4]int32{int32(pxi(34)), 0, int32(w - pxi(6)), int32(h)}, colorRef(pal.text), 0x4|0x4000) // shorten the middle of the path
 	blit(d.DC, mem, int(d.Rc[0]), int(d.Rc[1]), w, h)
 }
 
@@ -455,6 +470,9 @@ func sliderProc(h, m, w, l uintptr) uintptr {
 		return r
 	}
 	change := func(pos int, dragged bool) {
+		if s.snap > 1 {
+			pos = int(math.Round(float64(pos)/float64(s.snap))) * s.snap
+		}
 		pos = min(max(pos, s.min), s.max)
 		if pos != s.pos || !dragged {
 			s.pos = pos
@@ -514,9 +532,9 @@ func sliderProc(h, m, w, l uintptr) uintptr {
 		}
 		switch w {
 		case 0x25, 0x28: // left, down
-			change(s.pos-1, false)
+			change(s.pos-max(1, s.snap), false)
 		case 0x27, 0x26: // right, up
-			change(s.pos+1, false)
+			change(s.pos+max(1, s.snap), false)
 		case 0x22: // Page Down
 			change(s.pos-s.step, false)
 		case 0x21: // Page Up
@@ -555,7 +573,7 @@ func paintSlider(h uintptr, s *slider) {
 		accent = pal.strongBorder
 	}
 	if s.progress {
-		blendRoundRect(o, o.Rect, float64(height)/2, pal.drawBox)
+		blendRoundRect(o, o.Rect, float64(height)/2, pal.border)
 		if x := int(u * float64(w)); x >= height {
 			blendRoundRect(o, image.Rect(0, 0, x, height), float64(height)/2, accent)
 		}
@@ -563,7 +581,7 @@ func paintSlider(h uintptr, s *slider) {
 		b, g := pxi(9), pxi(4)
 		x := b + int(u*float64(w-2*b))
 		y := height / 2
-		blendRoundRect(o, image.Rect(b-g/2, y-g/2, w-b+g/2, y-g/2+g), float64(g)/2, pal.drawBox)
+		blendRoundRect(o, image.Rect(b-g/2, y-g/2, w-b+g/2, y-g/2+g), float64(g)/2, pal.border)
 		blendRoundRect(o, image.Rect(b-g/2, y-g/2, x+g/2, y-g/2+g), float64(g)/2, accent)
 		if focused == h {
 			blendRoundRect(o, image.Rect(x-pxi(11), y-pxi(11), x+pxi(11), y+pxi(11)), pxf(11), color.NRGBA{accent.R, accent.G, accent.B, 60})

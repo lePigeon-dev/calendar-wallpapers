@@ -83,6 +83,8 @@ const (
 	idSlideshow
 	idCreate
 	idAuthor
+	idHelpGo
+	idHelpOK
 	idFirstLabel // static labels are numbered from here
 )
 
@@ -181,6 +183,7 @@ func switchLanguage(j string) {
 	if settings.Language == j {
 		return
 	}
+	closeHelp()
 	settings.Language = j
 	setLanguage(j)
 	saveSettings()
@@ -280,7 +283,7 @@ func setBusy(on bool) {
 	for _, id := range []int{idAddFolder, idRemoveFolder, idCleanUp, idAuto, idEveryMinutes, idStartupOnly, idMinutes, idCreate, idRemoveUnneeded,
 		idBackMinus, idBackPlus, idAheadMinus, idAheadPlus, idScale, idStacked, idSideBySide, idMonday, idSunday, idPreview,
 		idFrames0, idFrames1, idFrames2, idFrames3, idFrames4,
-		idColor, idTransparency, idApplyToAll, idResetStyles, idPolish, idEnglish} {
+		idColor, idTransparency, idTransparencyValue, idApplyToAll, idResetStyles, idPolish, idEnglish} {
 		setEnabled(id, !on)
 	}
 	v := uintptr(0)
@@ -560,9 +563,7 @@ func onCommand(id int) {
 	case idCreate:
 		createWallpapers()
 	case idSlideshow:
-		showMessage(fmt.Sprintf(tr("W ustawieniach tła:\n\n1. Wybierz „Pokaz slajdów”.\n2. Kliknij „Przeglądaj” i wskaż folder:\n%s\n3. Ustaw dopasowanie „Wypełnij”.",
-			"In the background settings:\n\n1. Choose “Slideshow”.\n2. Click “Browse” and pick the folder:\n%s\n3. Set the fit to “Fill”."), paths.output), windows.MB_ICONINFORMATION)
-		openInShell("ms-settings:personalization-background")
+		openHelp(false)
 	case idOpenOutput:
 		_ = os.MkdirAll(paths.output, 0o755)
 		openInShell(paths.output)
@@ -587,7 +588,7 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		}
 		return 1
 	case 0x0138, 0x0133, 0x0134: // WM_CTLCOLORSTATIC, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX
-		textColor := colorRef(pal.drawLabel)
+		textColor := colorRef(pal.text)
 		if mutedLabels[l] {
 			textColor = colorRef(pal.muted)
 		}
@@ -605,6 +606,15 @@ func windowProc(h, m, w, l uintptr) uintptr {
 		if id == idMinutes {
 			if notification == 0x0200 && !busy { // EN_KILLFOCUS
 				commitMinutes()
+			}
+			return 0
+		}
+		if id == idTransparencyValue {
+			switch notification {
+			case 0x0300: // EN_CHANGE
+				typedTransparency()
+			case 0x0200: // EN_KILLFOCUS: an empty or too large number returns to the current value
+				refreshStyle()
 			}
 			return 0
 		}
@@ -709,6 +719,18 @@ func menu(s appPaths, hidden bool) {
 		showMessage(tr("Nie można odczytać ustawień, trzeba będzie dodać foldery od nowa.\n", "Cannot read the settings, you will need to add the folders again.\n")+err.Error(), windows.MB_ICONWARNING)
 		settings.Folders = nil
 	}
+	moved := false
+	if !hidden && err == nil {
+		if release, ok := lock(10_000); ok {
+			before := settings.Output
+			moved = moveOutput(paths.pictures, &settings)
+			paths.output = filepath.Join(paths.pictures, settings.Output)
+			if settings.Output != before {
+				saveSettings()
+			}
+			release()
+		}
+	}
 	ole32.NewProc("OleInitialize").Call(0)
 
 	var inst windows.Handle
@@ -744,6 +766,7 @@ func menu(s appPaths, hidden bool) {
 	}
 	registerClass(sliderClass, sliderProc, uintptr(inst), cursor)
 	registerClass(previewClass, previewProc, uintptr(inst), cursor)
+	registerHelp(uintptr(inst), cursor, largeIcon)
 	buildWindow(uintptr(inst))
 	applyTheme()
 
@@ -776,6 +799,9 @@ func menu(s appPaths, hidden bool) {
 			}
 		}
 		showMainWindow()
+		if moved {
+			openHelp(true)
+		}
 	}
 
 	getMessage, isDialogMessage := user32.NewProc("GetMessageW"), user32.NewProc("IsDialogMessageW")
@@ -785,6 +811,11 @@ func menu(s appPaths, hidden bool) {
 		r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) <= 0 {
 			return
+		}
+		if helpWindow != 0 {
+			if d, _, _ := isDialogMessage.Call(helpWindow, uintptr(unsafe.Pointer(&m))); d != 0 {
+				continue
+			}
 		}
 		if mainWindow != 0 {
 			if d, _, _ := isDialogMessage.Call(mainWindow, uintptr(unsafe.Pointer(&m))); d != 0 {
@@ -893,12 +924,14 @@ func buildWindow(inst uintptr) {
 
 	addValue(idStyleTitle, fontSemibold, false, false, 0, 922, 160, 134, 20)
 	addValue(idStyleNote, fontRegular, false, true, 0, 922, 182, 134, 40)
-	addButton(idColor, buttonSpec{buttonKind: kindSwatch}, "Kolor tła…", "Color…", 922, 228, 126, 32)
-	label(fontRegular, false, "Przezroczystość", "Transparency", 922, 270, 134, 20)
-	addValue(idTransparencyValue, fontRegular, false, true, 2, 1012, 294, 38, 20) // right-aligned
-	addSlider(idTransparency, slider{min: 0, max: 100, step: 10}, tabStop, 914, 291, 100, 26)
-	addButton(idApplyToAll, buttonSpec{buttonKind: kindNormal}, "Dla wszystkich", "Apply to all", 922, 338, 126, 32)
-	addButton(idResetStyles, buttonSpec{buttonKind: kindNormal}, "Domyślne tła", "Reset colors", 922, 378, 126, 32)
+	addButton(idColor, buttonSpec{buttonKind: kindSwatch}, "Kolor tła…", "Color…", 922, 224, 126, 30)
+	label(fontRegular, false, "Przezroczystość", "Transparency", 922, 262, 134, 20)
+	add(idTransparencyValue, "EDIT", "", tabStop|0x2000|0x0080|0x0001, 925, 310, 44, 19) // digits only, centered
+	sendTo(idTransparencyValue, 0x00C5, 3, 0)                                            // EM_LIMITTEXT
+	label(fontRegular, false, "%", "%", 977, 310, 20, 20)
+	addSlider(idTransparency, slider{min: 0, max: 100, step: 10, snap: 5}, tabStop, 914, 281, 142, 24)
+	addButton(idApplyToAll, buttonSpec{buttonKind: kindNormal}, "Dla wszystkich", "Apply to all", 922, 342, 126, 30)
+	addButton(idResetStyles, buttonSpec{buttonKind: kindNormal}, "Domyślne tła", "Reset colors", 922, 380, 126, 30)
 
 	// bottom bar
 	addValue(idCounter, fontRegular, true, false, 0, 20, 480, 400, 20)
