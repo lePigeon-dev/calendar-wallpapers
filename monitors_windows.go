@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -113,6 +112,7 @@ var slides struct {
 	last    time.Time
 	shown   map[string]string // monitor -> file name
 	working bool
+	key     string // look and date of the wallpapers, see shownKey
 }
 
 func slidesWanted(u userSettings) bool {
@@ -150,6 +150,9 @@ func changeSlides(u userSettings, refresh bool) {
 				_ = os.WriteFile(slidesMarker(), []byte("This program changes the wallpapers instead of the Windows slideshow.\r\n"), 0o644)
 			}
 			slides.active, slides.shown = true, shown
+			if err == nil && slides.key != "" {
+				saveShownKey(paths, slides.key)
+			}
 		}
 	}()
 }
@@ -176,7 +179,7 @@ func showSlides(next bool) (map[string]string, error) {
 	}
 	defer d.close()
 	shown := map[string]string{}
-	d.call(10, 4) // SetPosition: DWPOS_FILL
+	_ = d.call(methodSetPosition, 4) // DWPOS_FILL
 	for i, m := range monitors {
 		file := filepath.Join(paths.output, chosen[i])
 		if m.w != monitors[0].w || m.h != monitors[0].h {
@@ -184,12 +187,7 @@ func showSlides(next bool) (map[string]string, error) {
 				file = p
 			}
 		}
-		id, _ := windows.UTF16PtrFromString(m.id)
-		f, _ := windows.UTF16PtrFromString(file)
-		e := d.call(3, uintptr(unsafe.Pointer(id)), uintptr(unsafe.Pointer(f))) // SetWallpaper
-		runtime.KeepAlive(id)
-		runtime.KeepAlive(f)
-		if e != nil {
+		if e := d.setWallpaper(m.id, file); e != nil {
 			err = e
 			continue
 		}
@@ -201,36 +199,6 @@ func showSlides(next bool) (map[string]string, error) {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
-}
-
-// desktopWallpaper is the COM object IDesktopWallpaper (Windows 8 and later).
-type desktopWallpaper struct{ table *[19]uintptr }
-
-func openDesktopWallpaper() (*desktopWallpaper, error) {
-	ole32.NewProc("CoInitializeEx").Call(0, 0)
-	class := windows.GUID{Data1: 0xC2CF3110, Data2: 0x460E, Data3: 0x4FC1, Data4: [8]byte{0xB9, 0xD0, 0x8A, 0x1C, 0x0C, 0x9C, 0xC4, 0xBD}}
-	iid := windows.GUID{Data1: 0xB92B56A9, Data2: 0x8B55, Data3: 0x4E14, Data4: [8]byte{0x9A, 0x89, 0x01, 0x99, 0xBB, 0xB6, 0xF9, 0x3B}}
-	var d *desktopWallpaper
-	r, _, _ := ole32.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&class)), 0, 4, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&d))) // CLSCTX_LOCAL_SERVER
-	if int32(r) < 0 || d == nil {
-		ole32.NewProc("CoUninitialize").Call()
-		return nil, fmt.Errorf("IDesktopWallpaper: 0x%08X", uint32(r))
-	}
-	return d, nil
-}
-
-// call runs a method by its position in the table of the object.
-func (d *desktopWallpaper) call(method int, arg ...uintptr) error {
-	r, _, _ := syscall.SyscallN(d.table[method], append([]uintptr{uintptr(unsafe.Pointer(d))}, arg...)...)
-	if int32(r) < 0 {
-		return fmt.Errorf("IDesktopWallpaper method %d: 0x%08X", method, uint32(r))
-	}
-	return nil
-}
-
-func (d *desktopWallpaper) close() {
-	_ = d.call(2) // Release
-	ole32.NewProc("CoUninitialize").Call()
 }
 
 // monitorText describes the connected monitors, for example "1920×1080, 2560×1440".

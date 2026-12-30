@@ -78,3 +78,27 @@ func TestNextPhotos(t *testing.T) {
 		t.Error(r)
 	}
 }
+
+func TestKeyOfTheDay(t *testing.T) {
+	d := t.TempDir()
+	f, _ := os.Create(filepath.Join(d, "a.png"))
+	_ = png.Encode(f, image.NewRGBA(image.Rect(0, 0, 64, 36)))
+	f.Close()
+	p := appPaths{programDir: filepath.Join(d, "program"), output: filepath.Join(d, "Ready"), stateFile: filepath.Join(d, "program", "state.json")}
+	u := defaultSettings()
+	u.Folders = []string{d}
+	key := func(month time.Month, day int) string {
+		r, err := p.updateAll(u, screenSizes{{320, 180}}, time.Date(2026, month, day, 0, 5, 0, 0, time.Local), nil)
+		if err != nil || r.Key == "" {
+			t.Fatal(r, err)
+		}
+		return r.Key
+	}
+	if key(11, 29) != key(11, 30) || key(11, 30) == key(12, 1) {
+		t.Error("without highlighting only the month matters")
+	}
+	u.Calendar.Today = todayBackground
+	if key(12, 29) == key(12, 30) {
+		t.Error("a new day not noticed")
+	}
+}

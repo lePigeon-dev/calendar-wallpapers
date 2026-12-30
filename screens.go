@@ -65,7 +65,7 @@ func (p appPaths) updateAll(u userSettings, sizes screenSizes, today time.Time, 
 		total.Created += res.Created
 		total.Removed += res.Removed
 		if i == 0 {
-			total.Total, total.Failed, total.Unavailable = res.Total, res.Failed, res.Unavailable
+			total.Total, total.Failed, total.Unavailable, total.Key = res.Total, res.Failed, res.Unavailable, res.Key
 		}
 		if e != nil && err == nil {
 			err = e

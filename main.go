@@ -66,6 +66,7 @@ const outputExt = ".png" // of ready wallpapers
 const maxMinutes = 7 * 24 * 60 // one week
 
 type updateResult struct {
+	Key                     string // look, date and size of the wallpapers; empty if there are none
 	Total, Created, Removed int
 	Failed                  []string // skipped photos
 	Unavailable             []string // folders that could not be (fully) read
@@ -310,6 +311,10 @@ func updateWallpapers(u userSettings, outDir, statePath string, w, h int, today 
 		fmt.Fprint(layoutHash, today.Format("2006-01-02"))
 	}
 	cacheKey := fmt.Sprintf("%s|%dx%d|v%s|%08x", today.Format("2006-01"), w, h, renderVersion, layoutHash.Sum32())
+
+	if res.Total > 0 {
+		res.Key = cacheKey
+	}
 
 	if u.CleanUp {
 		defer func() { // last, so that the slideshow is never left without files

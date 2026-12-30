@@ -158,6 +158,12 @@ func runCheck(s appPaths) {
 	}
 	res, err := s.updateAll(u, currentSizes(), time.Now(), nil)
 	logResult(s, res, err)
+	if u.PerMonitor && fileExists(slidesMarker()) {
+		return // the running program changes the wallpapers
+	}
+	if err := refreshDesktop(s, res.Key); err != nil {
+		writeLog(s, "refreshing the desktop: "+err.Error())
+	}
 }
 
 func logResult(s appPaths, res updateResult, err error) {

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -183,9 +184,9 @@ func refreshList() {
 	}
 }
 
-// lastCount remembers what is shown, to avoid needless redrawing.
 var lastDay string // when wallpapers were last checked because of a new day
 
+// lastCount remembers what is shown, to avoid needless redrawing.
 var lastCount = [2]int64{-1, -1}
 
 // refreshCounter also runs every 2 seconds, because the folder can change at any time.
@@ -276,26 +277,64 @@ func settingsCopy() userSettings {
 	return u
 }
 
-// checkInBackground runs silently at startup and at the chosen interval.
-func checkInBackground() {
-	if busy || !settings.Auto || len(settings.Folders) == 0 {
+// checkInBackground runs silently at startup, after midnight and at the chosen
+// interval. With force it runs also when automatic work is off, but only if there
+// are wallpapers to keep up to date.
+func checkInBackground(force bool) {
+	if busy || len(settings.Folders) == 0 || !settings.Auto && !(force && len(readyWallpapers(paths.output)) > 0) {
 		return
 	}
 	u := settingsCopy()
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		release, ok := lock(0)
+		release, ok := lock(120_000) // the scheduled task may be running
 		if !ok {
 			return
 		}
 		res, err := paths.updateAll(u, currentSizes(), time.Now(), nil)
-		release()
 		logResult(paths, res, err)
-		if res.Created+res.Removed > 0 {
+		stale := showNewWallpapers(u, res)
+		release()
+		if res.Created+res.Removed > 0 || stale {
 			postMsg.Call(mainWindow, msgBackgroundDone, 0, 0)
 		}
 	}()
+}
+
+// desktopRetries counts failed attempts to refresh the desktop, for example when
+// Explorer is not ready yet after signing in.
+var desktopRetries atomic.Int32
+
+// showNewWallpapers refreshes the desktop if its look or date has changed. It
+// returns true if this has to be done by changeSlides.
+func showNewWallpapers(u userSettings, res updateResult) bool {
+	slides.mu.Lock()
+	slides.key = res.Key
+	own := slidesWanted(u)
+	slides.mu.Unlock()
+	if own {
+		return res.Key != "" && res.Key != shownKey(paths)
+	}
+	if err := refreshDesktop(paths, res.Key); err != nil {
+		writeLog(paths, "refreshing the desktop: "+err.Error())
+		desktopRetries.Add(1)
+	} else {
+		desktopRetries.Store(0)
+	}
+	return false
+}
+
+// checkDay updates the wallpapers when a new day has begun.
+func checkDay() {
+	if d := time.Now().Format("2006-01-02"); d != lastDay && !busy {
+		lastDay = d
+		desktopRetries.Store(0)
+		checkInBackground(true)
+		redrawPreview()
+	} else if n := desktopRetries.Load(); n > 0 && n <= 5 {
+		checkInBackground(true)
+	}
 }
 
 func createWallpapers() {
@@ -320,6 +359,7 @@ func createWallpapers() {
 					postMsg.Call(mainWindow, msgProgress, uintptr(i), uintptr(n))
 				})
 			}
+			showNewWallpapers(u, lastRun.res)
 			release()
 		}
 		logResult(paths, lastRun.res, lastRun.err)
@@ -596,21 +636,25 @@ func windowProc(h, m, w, l uintptr) uintptr {
 			if settings.TrayIcon {
 				setTrayIcon(true) // the taskbar may not have been ready at startup
 			}
-			if d := time.Now().Format("2006-01-02"); d != lastDay && !busy { // a new month, or a new day to highlight
-				lastDay = d
-				checkInBackground()
-				redrawPreview()
-			}
+			checkDay()
 			changeSlides(settingsCopy(), false)
 			tickUpdate()
 			return 0
 		}
-		checkInBackground()
+		checkInBackground(false)
 		return 0
+	case 0x001E: // WM_TIMECHANGE
+		checkDay()
+		return 0
+	case 0x0218: // WM_POWERBROADCAST
+		if w == 0x12 { // PBT_APMRESUMEAUTOMATIC: the computer woke up
+			checkDay()
+		}
+		return 1
 	case 0x007E: // WM_DISPLAYCHANGE
 		refreshWindow()
 		if settings.PerMonitor {
-			checkInBackground()
+			checkInBackground(false)
 		}
 	case 0x0112: // WM_SYSCOMMAND
 		if w&0xFFF0 == 0xF020 { // SC_MINIMIZE
@@ -738,9 +782,8 @@ func menu(s appPaths, hidden bool) {
 		cleanUpdateDir(paths)
 	}
 	tickUpdate()
-	if hidden {
-		checkInBackground()
-	} else {
+	checkInBackground(true)
+	if !hidden {
 		showMainWindow()
 		if moved {
 			openHelp(true)
