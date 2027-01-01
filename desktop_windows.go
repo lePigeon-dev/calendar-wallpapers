@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -40,12 +41,13 @@ func refreshDesktop(s appPaths, key string) error {
 		return err
 	}
 	defer d.close()
-	changed, err := d.refresh(s.output, len(connectedMonitors()), 5*time.Second)
+	screens := len(connectedMonitors())
+	changed, err := d.refresh(s.output, screens)
 	if err != nil {
 		return err
 	}
-	if changed {
-		writeLog(s, "desktop refreshed")
+	if changed > 0 {
+		writeLog(s, fmt.Sprintf("desktop refreshed on %d of %d screens", changed, screens))
 	}
 	saveShownKey(s, key)
 	return nil
@@ -56,16 +58,18 @@ type desktopWallpaper struct{ table *[19]uintptr }
 
 // Positions of the methods in the table.
 const (
-	methodRelease          = 2
-	methodSetWallpaper     = 3
-	methodGetWallpaper     = 4
-	methodGetMonitor       = 5
-	methodCountMonitors    = 6
-	methodSetPosition      = 10
-	methodSetSlideshow     = 12
-	methodGetSlideshow     = 13
-	methodAdvanceSlideshow = 16
-	methodGetStatus        = 17
+	methodRelease             = 2
+	methodSetWallpaper        = 3
+	methodGetWallpaper        = 4
+	methodGetMonitor          = 5
+	methodCountMonitors       = 6
+	methodSetPosition         = 10
+	methodSetSlideshow        = 12
+	methodGetSlideshow        = 13
+	methodSetSlideshowOptions = 14
+	methodGetSlideshowOptions = 15
+	methodAdvanceSlideshow    = 16
+	methodGetStatus           = 17
 )
 
 func openDesktopWallpaper() (*desktopWallpaper, error) {
@@ -95,12 +99,12 @@ func (d *desktopWallpaper) close() {
 }
 
 // refresh shows the next slide on every screen, or the same picture again if there
-// is no slideshow. wait is the time for Windows to change the slide.
-func (d *desktopWallpaper) refresh(folder string, screens int, wait time.Duration) (changed bool, err error) {
+// is no slideshow. It returns the number of refreshed screens.
+func (d *desktopWallpaper) refresh(folder string, screens int) (changed int, err error) {
 	ours := func(p string) bool { return p != "" && (isInside(p, folder) || isOutput(filepath.Dir(p), folder)) }
 	var status uint32
 	if err = d.call(methodGetStatus, uintptr(unsafe.Pointer(&status))); err != nil {
-		return false, err
+		return 0, err
 	}
 	monitors, pictures := d.pictures()
 	if status&2 == 0 { // DSS_SLIDESHOW
@@ -108,8 +112,9 @@ func (d *desktopWallpaper) refresh(folder string, screens int, wait time.Duratio
 			if ours(p) && fileExists(p) {
 				if e := d.setWallpaper(monitors[i], p); e != nil {
 					err = e
+				} else {
+					changed++
 				}
-				changed = true
 			}
 		}
 		return changed, err
@@ -117,46 +122,82 @@ func (d *desktopWallpaper) refresh(folder string, screens int, wait time.Duratio
 
 	var slideshow *shellObject
 	_ = d.call(methodGetSlideshow, uintptr(unsafe.Pointer(&slideshow)))
-	found := false
 	if slideshow != nil {
 		defer slideshow.call(methodRelease)
-		for _, p := range slideshow.paths() {
-			found = found || ours(p)
-		}
+		pictures = append(pictures, slideshow.paths()...)
 	}
-	for _, p := range pictures {
-		found = found || ours(p)
+	if !slices.ContainsFunc(pictures, ours) {
+		return 0, nil
 	}
-	if !found {
-		return false, nil
-	}
-	before := time.Now().Add(-time.Second)
-	for range max(screens, 1) {
-		if err = d.call(methodAdvanceSlideshow, 0, 0); err != nil { // forward, on the screen that is next in turn
-			break
-		}
-	}
-	if err == nil && slideChanged(before, wait) || slideshow == nil {
-		return err == nil, err
-	}
-	// If Windows ignored that, starting the same slideshow anew also changes the slide.
-	err = d.call(methodSetSlideshow, uintptr(unsafe.Pointer(slideshow)))
-	return err == nil, err
+	return d.nextSlides(slideshow, max(screens, 1))
 }
 
-// slideChanged waits until Windows saves its own copy of the new picture.
-var slideChanged = func(since time.Time, wait time.Duration) bool {
-	pattern := filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Themes\Transcoded*`)
-	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
-		files, _ := filepath.Glob(pattern)
-		for _, f := range files {
-			if i, err := os.Stat(f); err == nil && i.ModTime().After(since) {
-				return true
-			}
+// Windows changes the slide on one screen at a time, always the one that is next in
+// turn, and ignores a request made before the previous change has finished.
+var slideTimeout, slidePause = 4 * time.Second, 1500 * time.Millisecond
+
+// nextSlides changes the slides one by one until every screen has a new one.
+func (d *desktopWallpaper) nextSlides(slideshow *shellObject, screens int) (changed int, err error) {
+	before := shownPictures()
+	for try := 0; try < 2*screens && changed < screens; try++ {
+		if try > 0 {
+			time.Sleep(slidePause)
 		}
-		if time.Now().After(end) {
-			return false
+		last := shownPictures()
+		if err = d.call(methodAdvanceSlideshow, 0, 0); err != nil {
+			break
 		}
+		waitForSlide(last)
+		changed = min(countChanges(before, shownPictures()), screens)
+	}
+	if changed == screens || slideshow == nil {
+		return changed, err
+	}
+
+	// Starting the same slideshow anew changes all screens at once.
+	var options, interval uint32
+	known := d.call(methodGetSlideshowOptions, uintptr(unsafe.Pointer(&options)), uintptr(unsafe.Pointer(&interval))) == nil
+	last := shownPictures()
+	if err = d.call(methodSetSlideshow, uintptr(unsafe.Pointer(slideshow))); err != nil {
+		return changed, err
+	}
+	if known {
+		_ = d.call(methodSetSlideshowOptions, uintptr(options), uintptr(interval))
+	}
+	waitForSlide(last)
+	time.Sleep(slidePause)
+	return min(countChanges(before, shownPictures()), screens), nil
+}
+
+// shownPictures returns the save times of the pictures that Windows keeps for each
+// screen: Transcoded_000, Transcoded_001 and so on, or TranscodedWallpaper alone.
+var shownPictures = func() map[string]time.Time {
+	folder := filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Themes`)
+	files, _ := filepath.Glob(filepath.Join(folder, "Transcoded_*"))
+	if len(files) == 0 {
+		files = []string{filepath.Join(folder, "TranscodedWallpaper")}
+	}
+	times := map[string]time.Time{}
+	for _, f := range files {
+		if i, err := os.Stat(f); err == nil {
+			times[f] = i.ModTime()
+		}
+	}
+	return times
+}
+
+func countChanges(before, now map[string]time.Time) (n int) {
+	for f, t := range now {
+		if !t.Equal(before[f]) { // may be older, because Windows also reuses saved pictures
+			n++
+		}
+	}
+	return
+}
+
+func waitForSlide(last map[string]time.Time) {
+	for end := time.Now().Add(slideTimeout); time.Now().Before(end) && countChanges(last, shownPictures()) == 0; {
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

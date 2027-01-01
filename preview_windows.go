@@ -34,15 +34,20 @@ var (
 )
 
 // loadPreviewPhoto prepares the user's first photo in the background.
+// previewOutdated means that the photo has to be loaded when the window is shown.
+var previewOutdated bool
+
 func loadPreviewPhoto() {
+	visible, _, _ := user32.NewProc("IsWindowVisible").Call(mainWindow)
+	if previewOutdated = visible == 0; previewOutdated {
+		return
+	}
 	u, g := settingsCopy(), previewGeometry(controls[idPreview])
 	go func() {
 		defer func() { _ = recover() }()
 		var t *image.RGBA
 		if p := firstPhoto(u, paths.output); p != "" {
-			if img, err := load(p); err == nil {
-				t = fitToScreen(img, int(g.w)*photoZoom, int(g.h)*photoZoom)
-			}
+			t, _ = loadFitted(p, int(g.w)*photoZoom, int(g.h)*photoZoom)
 		}
 		photoMu.Lock()
 		previewPhoto = t

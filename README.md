@@ -52,10 +52,11 @@ You only do this once.
 
 - Each photo is scaled to your main screen before the calendar is drawn, so the digits stay sharp. If your monitors have different resolutions, turn on **Monitors › Separate wallpapers for each resolution**. Windows has one slideshow folder for all monitors, so the program then changes the photos itself and must stay running. Extra copies are made only for resolutions that differ. They are deleted when you turn the option off, or 30 days after a monitor was last connected.
 - Ready wallpapers are saved as PNG, because Windows compresses JPEG wallpapers again. Expect about 1 to 4 MB per photo at 1920×1080.
+- Photos are read one at a time and the memory is released right away. Creating wallpapers usually takes up to about 100 MB, or more for very large or progressive JPEG photos.
 - With today highlighted, all wallpapers are created again once a day.
 - Week numbers follow ISO 8601 when the week starts on Monday, and otherwise the US system, where week 1 is the one with January 1.
 - The holiday country follows the region set in Windows if the chosen language is used there. Holidays are calculated in advance: those that depend on the moon or on government decisions may move by a day or more, and regional ones are not included.
-- When the date or the look changes, the program moves the Windows slideshow to the next photo, because Windows would otherwise keep showing the old picture until the next slide. If you use one ready wallpaper without a slideshow, it stays and only its calendar is renewed. Other wallpapers are never touched.
+- When the date or the look changes, the program moves the Windows slideshow to the next photo, on one monitor after another, because Windows would otherwise keep showing the old picture until the next slide. If you use one ready wallpaper without a slideshow, it stays and only its calendar is renewed. Other wallpapers are never touched.
 - The date can change on the desktop up to a minute after midnight, plus the time needed to create the wallpapers. For this the program must be running, for example near the clock.
 
 ### Network connections
@@ -92,7 +93,7 @@ cd resources
 windres app.rc -O coff -o ../resources_windows_amd64.syso
 ```
 
-To publish a release, push a tag such as `v1.8.1`. GitHub Actions builds the program and attaches it to the release. The version number is in `update.go` and `resources/app.rc`. The program finds a new version only if the release has a tag like `v1.8.1` and an attached file whose name starts with `CalendarWallpapers` and ends with `.exe`.
+To publish a release, push a tag such as `v1.8.2`. GitHub Actions builds the program and attaches it to the release. The version number is in `update.go` and `resources/app.rc`. The program finds a new version only if the release has a tag like `v1.8.2` and an attached file whose name starts with `CalendarWallpapers` and ends with `.exe`.
 
 ### Code overview
 
@@ -101,7 +102,7 @@ To publish a release, push a tag such as `v1.8.1`. GitHub Actions builds the pro
 | `main.go` | settings, finding photos, creating and cleaning up copies |
 | `fonts.go` | bundled fonts |
 | `output.go` | folder for ready wallpapers |
-| `render.go`, `photo_color.go` | reading and scaling photos, saving PNG |
+| `render.go`, `scale.go`, `photo_color.go` | reading and scaling photos, saving PNG |
 | `render_month.go` | drawing one month |
 | `calendar_data.go`, `data/` | names of months and days, countries, holidays |
 | `screens.go`, `monitors_windows.go` | wallpapers for several resolutions |

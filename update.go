@@ -17,7 +17,7 @@ import (
 )
 
 // Version of the program. Also change it in resources/app.rc.
-const appVersion = "1.8.1"
+const appVersion = "1.8.2"
 
 const (
 	latestReleaseURL = "https://api.github.com/repos/lepigeon-dev/calendar-wallpapers/releases/latest"

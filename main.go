@@ -385,14 +385,10 @@ func processPhoto(source, outDir string, w, h int, months []monthImage) (err err
 			err = fmt.Errorf(tr("uszkodzony plik: %v", "damaged file: %v"), r)
 		}
 	}()
-	img, err := load(source)
+	t, err := loadFitted(source, w, h)
 	if err != nil {
 		return err
 	}
-	if img.Bounds().Empty() {
-		return fmt.Errorf("%s", tr("pusty obrazek", "empty image"))
-	}
-	t := fitToScreen(img, w, h)
 	drawMonths(t, months)
 	return savePNG(outDir, t)
 }

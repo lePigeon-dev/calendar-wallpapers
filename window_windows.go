@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -296,6 +297,7 @@ func checkInBackground(force bool) {
 		logResult(paths, res, err)
 		stale := showNewWallpapers(u, res)
 		release()
+		debug.FreeOSMemory()
 		if res.Created+res.Removed > 0 || stale {
 			postMsg.Call(mainWindow, msgBackgroundDone, 0, 0)
 		}

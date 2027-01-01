@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,7 +20,20 @@ type fakeDesktop struct {
 	picture   string // shown on the only monitor
 	slideshow string // folder of the slideshow
 	advances  bool   // AdvanceSlideshow works
+	ignored   int    // number of requests that change nothing
+	stuck     bool   // only the first screen changes, unless the slideshow starts anew
+	screens   int
+	shown     []int // changes of the pictures on the screens
+	turn      int
 	log       []string
+}
+
+func (f *fakeDesktop) pictures() map[string]time.Time {
+	m := map[string]time.Time{}
+	for i, n := range f.shown {
+		m[strconv.Itoa(i)] = time.Unix(int64(n), 0)
+	}
+	return m
 }
 
 const comFailure = 0x80004001 // E_NOTIMPL
@@ -58,6 +72,9 @@ func (f *fakeDesktop) object() *desktopWallpaper {
 			note("wrong slideshow")
 		}
 		note("restart")
+		for i := range f.shown {
+			f.shown[i]++
+		}
 		return 0
 	})
 	d.table[methodGetSlideshow] = syscall.NewCallback(func(this uintptr, out **shellObject) uintptr { *out = array; return 0 })
@@ -66,6 +83,22 @@ func (f *fakeDesktop) object() *desktopWallpaper {
 		if !f.advances {
 			return comFailure
 		}
+		if f.ignored > 0 {
+			f.ignored--
+			return 0
+		}
+		f.shown[f.turn]++
+		if !f.stuck {
+			f.turn = (f.turn + 1) % len(f.shown)
+		}
+		return 0
+	})
+	d.table[methodGetSlideshowOptions] = syscall.NewCallback(func(this uintptr, options, interval *uint32) uintptr {
+		*options, *interval = 1, 3600000
+		return 0
+	})
+	d.table[methodSetSlideshowOptions] = syscall.NewCallback(func(this, options, interval uintptr) uintptr {
+		note("options " + strconv.Itoa(int(options)) + " " + strconv.Itoa(int(interval)))
 		return 0
 	})
 	d.table[methodGetStatus] = syscall.NewCallback(func(this uintptr, s *uint32) uintptr { *s = f.status; return 0 })
@@ -80,44 +113,59 @@ func TestRefreshDesktop(t *testing.T) {
 	for _, f := range []string{own, other} {
 		_ = os.WriteFile(f, nil, 0o644)
 	}
-	slides := true
-	defer func(f func(time.Time, time.Duration) bool) { slideChanged = f }(slideChanged)
-	slideChanged = func(time.Time, time.Duration) bool { return slides }
+	defer func(f func() map[string]time.Time, t, p time.Duration) {
+		shownPictures, slideTimeout, slidePause = f, t, p
+	}(shownPictures, slideTimeout, slidePause)
+	slideTimeout, slidePause = 0, 0
 
+	const restart = ", restart, options 1 3600000"
 	for _, c := range []struct {
 		name    string
 		desktop fakeDesktop
-		screens int
-		slides  bool
 		want    string
+		changed int
 	}{
-		{"slideshow", fakeDesktop{status: 3, slideshow: folder, advances: true}, 1, true, "next"},
-		{"slideshow on two screens", fakeDesktop{status: 3, slideshow: folder, advances: true}, 2, true, "next, next"},
-		{"slide did not change", fakeDesktop{status: 3, slideshow: folder, advances: true}, 1, false, "next, restart"},
-		{"advancing not supported", fakeDesktop{status: 3, slideshow: folder}, 2, true, "next, restart"},
-		{"slideshow of something else", fakeDesktop{status: 3, slideshow: filepath.Dir(other), picture: other, advances: true}, 1, true, ""},
-		{"single picture", fakeDesktop{status: 1, picture: own}, 1, true, "set M1 a.jpg.png"},
-		{"picture of something else", fakeDesktop{status: 1, picture: other, slideshow: folder}, 1, true, ""},
+		{"one screen", fakeDesktop{status: 3, slideshow: folder, advances: true, screens: 1}, "next", 1},
+		{"two screens", fakeDesktop{status: 3, slideshow: folder, advances: true, screens: 2}, "next, next", 2},
+		{"request ignored by Windows", fakeDesktop{status: 3, slideshow: folder, advances: true, ignored: 1, screens: 2}, "next, next, next", 2},
+		{"only one of two screens changes", fakeDesktop{status: 3, slideshow: folder, advances: true, stuck: true, screens: 2}, "next, next, next, next" + restart, 2},
+		{"advancing not supported", fakeDesktop{status: 3, slideshow: folder, screens: 2}, "next" + restart, 2},
+		{"slideshow of something else", fakeDesktop{status: 3, slideshow: filepath.Dir(other), picture: other, advances: true, screens: 1}, "", 0},
+		{"single picture", fakeDesktop{status: 1, picture: own, screens: 1}, "set M1 a.jpg.png", 1},
+		{"picture of something else", fakeDesktop{status: 1, picture: other, slideshow: folder, screens: 1}, "", 0},
 	} {
-		slides = c.slides
-		changed, err := c.desktop.object().refresh(folder, c.screens, 0)
-		if got := strings.Join(c.desktop.log, ", "); got != c.want || err != nil || changed != (c.want != "") {
-			t.Errorf("%s: %q, changed %v, %v", c.name, got, changed, err)
+		f := &c.desktop
+		f.shown = make([]int, f.screens)
+		shownPictures = f.pictures
+		changed, err := f.object().refresh(folder, f.screens)
+		if got := strings.Join(f.log, ", "); got != c.want || err != nil || changed != c.changed {
+			t.Errorf("%s: %q, changed %d, %v", c.name, got, changed, err)
 		}
 	}
 }
 
-func TestSlideChanged(t *testing.T) {
+func TestShownPictures(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("APPDATA", d)
 	themes := filepath.Join(d, `Microsoft\Windows\Themes`)
-	_ = os.MkdirAll(themes, 0o755)
-	start := time.Now().Add(-time.Second)
-	if slideChanged(start, 0) {
-		t.Error("no file")
+	_ = os.MkdirAll(filepath.Join(themes, "TranscodedWallpaperCache"), 0o755)
+	write := func(name string, age time.Duration) {
+		p := filepath.Join(themes, name)
+		_ = os.WriteFile(p, nil, 0o644)
+		_ = os.Chtimes(p, time.Now().Add(-age), time.Now().Add(-age))
 	}
-	_ = os.WriteFile(filepath.Join(themes, "Transcoded_000"), nil, 0o644)
-	if !slideChanged(start, 0) || slideChanged(time.Now().Add(time.Minute), 0) {
-		t.Error("wrong time comparison")
+	write("TranscodedWallpaper", time.Hour)
+	if len(shownPictures()) != 1 {
+		t.Error("one screen:", shownPictures())
+	}
+	write("Transcoded_000", time.Hour)
+	write("Transcoded_001", time.Hour)
+	before := shownPictures()
+	if len(before) != 2 || countChanges(before, shownPictures()) != 0 {
+		t.Error("two screens:", before)
+	}
+	write("Transcoded_001", 5*time.Hour) // an older picture used again
+	if countChanges(before, shownPictures()) != 1 {
+		t.Error("change not noticed")
 	}
 }

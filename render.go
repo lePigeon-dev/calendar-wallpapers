@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -14,6 +15,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	_ "github.com/gen2brain/h265/heic"
@@ -151,6 +154,25 @@ func load(filePath string) (image.Image, error) {
 	return img, nil
 }
 
+// photoMutex allows only one photo in full size in memory, because a large one
+// takes over 100 MB.
+var photoMutex sync.Mutex
+
+// loadFitted reads a photo and scales it to the given size.
+func loadFitted(filePath string, w, h int) (*image.RGBA, error) {
+	photoMutex.Lock()
+	defer photoMutex.Unlock()
+	defer debug.FreeOSMemory() // give the memory back before the next photo
+	img, err := load(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if img.Bounds().Empty() {
+		return nil, errors.New(tr("pusty obrazek", "empty image"))
+	}
+	return fitToScreen(img, w, h), nil
+}
+
 // fitToScreen crops the photo to the screen. Very different proportions, such as
 // portrait photos, are shown whole on a blurred background.
 func fitToScreen(src image.Image, w, h int) *image.RGBA {
@@ -171,7 +193,7 @@ func fitToScreen(src image.Image, w, h int) *image.RGBA {
 	crop := image.Rect(x0, y0, x0+max(1, int(cw+0.5)), y0+max(1, int(ch+0.5))).Intersect(b)
 
 	if math.Min(scaleX, scaleY)/k >= 0.6 { // at most 40% of the photo is lost
-		xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, crop, xdraw.Over, nil)
+		scalePhoto(dst, dst.Bounds(), src, crop)
 		return dst
 	}
 	mw, mh := max(8, w/16), max(8, h/16)
@@ -181,12 +203,12 @@ func fitToScreen(src image.Image, w, h int) *image.RGBA {
 	for i := 0; i < 3; i++ {
 		smallImg = blur(smallImg, max(1, mh/22))
 	}
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), smallImg, smallImg.Bounds(), xdraw.Src, nil)
+	scalePhoto(dst, dst.Bounds(), smallImg, smallImg.Bounds())
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.NRGBA{0, 0, 0, 90}), image.Point{}, draw.Over)
 	k = math.Min(scaleX, scaleY)
 	nw, nh := int(sw*k+0.5), int(sh*k+0.5)
 	r := image.Rect(0, 0, nw, nh).Add(image.Pt((w-nw)/2, (h-nh)/2))
-	xdraw.CatmullRom.Scale(dst, r, src, b, xdraw.Over, nil)
+	scalePhoto(dst, r, src, b)
 	return dst
 }
 
@@ -257,9 +279,17 @@ func savePNG(filePath string, img image.Image) error {
 		return err
 	}
 	data := b.Bytes()
-	whole := append(append(append(make([]byte, 0, len(data)+len(pngMarker)), data[:pngPrefix]...), pngMarker...), data[pngPrefix:]...)
 	tmp := filePath + ".tmp"
-	err := os.WriteFile(tmp, whole, 0o644)
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	for _, part := range [][]byte{data[:pngPrefix], pngMarker, data[pngPrefix:]} {
+		if err == nil {
+			_, err = f.Write(part)
+		}
+	}
+	err = errors.Join(err, f.Close())
 	// Windows may briefly hold the file that is shown as the wallpaper.
 	for i := 0; err == nil && i < 6; i++ {
 		e := os.Rename(tmp, filePath)
@@ -319,36 +349,40 @@ func rotate(src image.Image, o int) image.Image {
 	if o <= 1 {
 		return src
 	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	s := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(s, s.Bounds(), src, b.Min, draw.Src)
-	dw, dh := w, h
-	if o >= 5 {
-		dw, dh = h, w
+	return rotated{src, o}
+}
+
+// rotated shows a photo turned according to its Exif orientation, without a copy
+// in memory.
+type rotated struct {
+	image.Image
+	orientation int
+}
+
+func (r rotated) Bounds() image.Rectangle {
+	b := r.Image.Bounds()
+	if r.orientation >= 5 {
+		return image.Rect(0, 0, b.Dy(), b.Dx())
 	}
-	d := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var X, Y int
-			switch o {
-			case 2:
-				X, Y = w-1-x, y
-			case 3:
-				X, Y = w-1-x, h-1-y
-			case 4:
-				X, Y = x, h-1-y
-			case 5:
-				X, Y = y, x
-			case 6:
-				X, Y = h-1-y, x
-			case 7:
-				X, Y = h-1-y, w-1-x
-			case 8:
-				X, Y = y, w-1-x
-			}
-			copy(d.Pix[d.PixOffset(X, Y):][:4], s.Pix[s.PixOffset(x, y):][:4])
-		}
+	return image.Rect(0, 0, b.Dx(), b.Dy())
+}
+
+func (r rotated) At(x, y int) color.Color {
+	b := r.Image.Bounds()
+	right, bottom := b.Max.X-1, b.Max.Y-1
+	switch r.orientation {
+	case 2:
+		return r.Image.At(right-x, b.Min.Y+y)
+	case 3:
+		return r.Image.At(right-x, bottom-y)
+	case 4:
+		return r.Image.At(b.Min.X+x, bottom-y)
+	case 5:
+		return r.Image.At(b.Min.X+y, b.Min.Y+x)
+	case 6:
+		return r.Image.At(b.Min.X+y, bottom-x)
+	case 7:
+		return r.Image.At(right-y, bottom-x)
 	}
-	return d
+	return r.Image.At(right-y, b.Min.Y+x) // 8
 }

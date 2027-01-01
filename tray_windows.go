@@ -69,6 +69,9 @@ func showBalloon(text string) {
 func showMainWindow() {
 	refreshCounter()
 	showWindow.Call(mainWindow, 9) // SW_RESTORE
+	if previewOutdated {
+		loadPreviewPhoto()
+	}
 	user32.NewProc("SetForegroundWindow").Call(mainWindow)
 }
 
